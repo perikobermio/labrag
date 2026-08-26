@@ -35,7 +35,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import cache, config, db, embeddings, followup, generation
-from .ingest import loaders, upload
+from .ingest import loaders, scan, upload
 from .ingest.pipeline import ingest_file
 from .retrieval.base import Hit
 from .retrieval.hybrid import HybridRetriever
@@ -185,6 +185,42 @@ async def ingest(
 
     pendientes = _estado_embeddings(conn)["pending"]
     return {"results": resultados, "pending_vectors": pendientes}
+
+
+def _vectorizar_devolviendo_cuenta() -> int:
+    """Rellena vectores y devuelve cuantos, para el estado del escaneo."""
+    from .embed import rellenar
+
+    try:
+        return rellenar(embeddings.get_embedder())
+    except embeddings.EmbedderUnavailable as exc:
+        log.warning("no se pudieron vectorizar los fragmentos nuevos: %s", exc)
+        return 0
+
+
+def _escanear_en_segundo_plano() -> None:
+    # El mismo cerrojo que la subida: un solo relleno de vectores a la vez.
+    with _cerrojo_embed:
+        scan.escanear(vectorizar=_vectorizar_devolviendo_cuenta)
+
+
+@app.post("/scan", status_code=202)
+def escanear(tareas: BackgroundTasks) -> dict:
+    """Recorre DOCS_PATH e incorpora lo que no esté indexado.
+
+    Responde de inmediato (202) y trabaja en segundo plano: un escaneo de una
+    carpeta grande son minutos. El avance se consulta en `GET /scan`.
+    """
+    if scan.estado()["running"]:
+        raise HTTPException(409, "ya hay un escaneo en marcha")
+    tareas.add_task(_escanear_en_segundo_plano)
+    return {"started": True, "path": str(config.DOCS_PATH)}
+
+
+@app.get("/scan")
+def estado_escaneo() -> dict:
+    """Avance del escaneo en curso, o resultado del último."""
+    return scan.estado()
 
 
 @app.delete("/cache")

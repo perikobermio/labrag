@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 
 const props = defineProps({ salud: Object })
 const emit = defineEmits(['cambio'])
@@ -12,6 +12,8 @@ const resultados = ref([])
 const error = ref(null)
 const arrastrando = ref(false)
 const input = ref(null)
+const escaneo = ref(null)
+let sonda = null
 
 const aceptadas = computed(() => props.salud?.accepted?.join(', ') || '')
 const pendientes = computed(() => props.salud?.embeddings?.pending || 0)
@@ -64,6 +66,45 @@ async function subir() {
   }
 }
 
+/**
+ * Escanea DOCS_PATH y sus subcarpetas. El servidor responde al momento y
+ * trabaja en segundo plano, así que se pregunta por el avance cada segundo:
+ * un escaneo grande son minutos entre extraer texto y vectorizar.
+ */
+async function escanear() {
+  error.value = null
+  resultados.value = []
+  try {
+    const res = await fetch('scan', { method: 'POST' })
+    const datos = await res.json()
+    if (!res.ok) throw new Error(datos.detail || `el servidor devolvió ${res.status}`)
+    escaneo.value = { running: true, processed: 0, total: 0, path: datos.path }
+    vigilar()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+function vigilar() {
+  clearInterval(sonda)
+  sonda = setInterval(async () => {
+    try {
+      escaneo.value = await (await fetch('scan')).json()
+      if (!escaneo.value.running) {
+        clearInterval(sonda)
+        sonda = null
+        await cargar()
+        emit('cambio')
+      }
+    } catch {
+      clearInterval(sonda)
+      sonda = null
+    }
+  }, 1000)
+}
+
+onUnmounted(() => clearInterval(sonda))
+
 async function quitar(doc) {
   if (!confirm(`¿Quitar «${doc.title}» del índice? El fichero no se borra.`)) return
   await fetch(`documents/${doc.id}`, { method: 'DELETE' })
@@ -107,6 +148,14 @@ const ETIQUETAS = {
     </div>
 
     <div class="acciones">
+      <button
+        class="escanear"
+        :disabled="escaneo?.running"
+        title="Busca ficheros nuevos en la carpeta de documentación y los incorpora"
+        @click="escanear"
+      >
+        {{ escaneo?.running ? 'escaneando…' : 'Escanear carpeta' }}
+      </button>
       <input
         v-model="tipo"
         class="tipo"
@@ -119,6 +168,30 @@ const ETIQUETAS = {
     </div>
 
     <p v-if="error" class="error">{{ error }}</p>
+
+    <div v-if="escaneo" class="escaneo">
+      <p>
+        <template v-if="escaneo.running">
+          Escaneando {{ escaneo.path }} —
+          {{ escaneo.processed }} de {{ escaneo.total }}
+          <template v-if="escaneo.current"> · {{ escaneo.current }}</template>
+        </template>
+        <template v-else-if="escaneo.error">Error: {{ escaneo.error }}</template>
+        <template v-else>
+          Escaneo terminado: {{ escaneo.ingested }} incorporado{{ escaneo.ingested === 1 ? '' : 's' }},
+          {{ escaneo.skipped }} ya estaba{{ escaneo.skipped === 1 ? '' : 'n' }},
+          {{ escaneo.failed }} sin texto
+          <template v-if="escaneo.vectorized">
+            · {{ escaneo.vectorized }} fragmentos vectorizados
+          </template>
+        </template>
+      </p>
+      <ul v-if="escaneo.results?.length">
+        <li v-for="r in escaneo.results" :key="r.file" :class="r.status">
+          {{ r.file }} — {{ ETIQUETAS[r.status] || r.status }}
+        </li>
+      </ul>
+    </div>
 
     <p v-if="pendientes" class="pendiente">
       {{ pendientes }}
@@ -224,6 +297,21 @@ const ETIQUETAS = {
   border-radius: var(--radio);
   background: var(--fondo);
 }
+.escaneo {
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--suave);
+}
+.escaneo ul {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.escaneo li.failed {
+  color: var(--aviso);
+}
 .acciones button {
   padding: 8px 16px;
   border: 0;
@@ -236,6 +324,26 @@ const ETIQUETAS = {
   opacity: 0.45;
   cursor: default;
 }
+
+/* Secundario: la acción principal del panel es Incorporar. */
+.acciones button.escanear {
+  padding: 8px 14px;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  background: var(--fondo);
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.acciones button.escanear:hover:not(:disabled) {
+  border-color: var(--acento);
+  color: var(--acento);
+}
+.acciones button.escanear:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 
 .error {
   color: #a4322a;
