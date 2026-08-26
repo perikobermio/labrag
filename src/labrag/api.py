@@ -289,6 +289,7 @@ def _recuperar(
     doc_type: str | None,
     retriever: str,
     include_superseded: bool = False,
+    documents: list[int] | None = None,
 ) -> list[Hit]:
     if retriever not in RETRIEVERS:
         raise HTTPException(
@@ -296,7 +297,11 @@ def _recuperar(
         )
     try:
         return RETRIEVERS[retriever](conn).search(
-            q, k=k, doc_type=doc_type, include_superseded=include_superseded
+            q,
+            k=k,
+            doc_type=doc_type,
+            include_superseded=include_superseded,
+            documents=documents,
         )
     except embeddings.EmbedderUnavailable as exc:
         # La busqueda hibrida degrada sola a lexica; solo el recuperador
@@ -309,6 +314,9 @@ class TurnoPrevio(BaseModel):
 
     q: str = Field(..., max_length=2000)
     a: str = Field("", max_length=20000)
+    # Documentos en los que se basó esa respuesta. Sirven para acotar la
+    # búsqueda cuando la pregunta siguiente solo habla de ella ("resúmemelo").
+    docs: list[int] = Field(default_factory=list, max_length=20)
 
 
 class Conversacion(BaseModel):
@@ -348,6 +356,13 @@ def ask(
     # le manda la original, que es lo que la persona escribio.
     consulta = followup.consulta_para_buscar(q, historial)
 
+    # Si la pregunta solo habla de la respuesta anterior ("resúmemelo"), se
+    # busca DENTRO de los documentos de esa respuesta. Sin esto, la mitad de
+    # los fragmentos venían de otros documentos y el modelo no podía resumir.
+    documentos = None
+    if conversacion and conversacion.history and followup.solo_sobre_lo_anterior(q):
+        documentos = conversacion.history[-1].docs or None
+
     # Cache: la URL lleva la pregunta, asi que un F5 relanzaba la consulta y
     # gastaba cuota. La clave incluye el estado del corpus, de modo que al
     # ingerir o re-vectorizar algo las respuestas se regeneran solas.
@@ -364,7 +379,7 @@ def ask(
         cuerpo = guardada | {"cached": True}
         return _sse(iter(()), cuerpo) if stream else cuerpo
 
-    hits = _recuperar(conn, consulta, tope, doc_type, retriever)
+    hits = _recuperar(conn, consulta, tope, doc_type, retriever, documents=documentos)
 
     if not hits:
         # Sin fragmentos no se llama al modelo: no hay nada sobre lo que
@@ -380,6 +395,7 @@ def ask(
             "note": "sin fragmentos relevantes: no se ha consultado a la LLM",
             "search_query": consulta if consulta != q else None,
             "history_turns": len(historial),
+            "scoped_to_documents": documentos,
             "cached": False,
         }
         return _sse(iter(()), cuerpo) if stream else cuerpo
@@ -410,6 +426,8 @@ def ask(
             # dice: es informacion util para entender un resultado raro.
             "search_query": consulta if consulta != q else None,
             "history_turns": len(historial),
+            # Si la búsqueda se limitó al documento anterior, se dice.
+            "scoped_to_documents": documentos,
         }
         # No se guardan respuestas vacias ni las que citan fragmentos
         # inexistentes: cachear una respuesta sospechosa la perpetuaria.

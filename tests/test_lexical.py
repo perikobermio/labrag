@@ -95,7 +95,7 @@ def test_sinonimo_no_tiene_coincidencia_exacta(corpus):
     consulta = "modificacion de jornada laboral"
     params = {
         "q": consulta, "k": 5, "doc_type": None, "include_superseded": False,
-        "start_sel": "**", "stop_sel": "**",
+        "documents": None, "start_sel": "**", "stop_sel": "**",
     }
     assert corpus._tsquery(params) == []
     assert all(h.matched_by != "tsquery" for h in corpus.search(consulta))
@@ -132,7 +132,7 @@ def test_pregunta_en_lenguaje_natural_encuentra_el_articulo(corpus):
 def test_una_sola_palabra_no_dispara_la_pasada_or(corpus):
     """Con un termino, la pasada AND ya lo intento: repetirla en OR no aporta."""
     params = {
-        "q": "inexistente", "k": 5, "doc_type": None,
+        "q": "inexistente", "k": 5, "doc_type": None, "documents": None,
         "include_superseded": False, "start_sel": "**", "stop_sel": "**",
     }
     assert corpus._tsquery_or(params) == []

@@ -616,3 +616,43 @@ def test_el_streaming_dice_de_quien_es_el_relevo(cliente_llm):
     assert datos["model"] == "mistral-medium-latest"
     assert datos["fallback_from"] == ["groq"]
     assert "429" in datos["fallback_errors"][0]
+
+
+def test_una_peticion_meta_busca_dentro_del_documento_anterior(cliente_llm, db_conn):
+    """El fallo real: «resúmemelo» traía 5 de 8 fragmentos de otros documentos."""
+    client, instalar = cliente_llm
+    instalar("Resumen: el protocolo dice X [1].")
+
+    doc_id = db_conn.execute("SELECT id FROM documents LIMIT 1").fetchone()["id"]
+    body = client.post(
+        "/ask",
+        params={"q": "puedes resumirmelo?", "stream": False},
+        json={"history": [
+            {"q": "cambio de turno", "a": "Sí, existe [1].", "docs": [doc_id]}
+        ]},
+    ).json()
+
+    assert body["scoped_to_documents"] == [doc_id]
+    assert body["chunks"], "debe encontrar fragmentos dentro de ese documento"
+    assert all(c["document_id"] == doc_id for c in body["chunks"])
+
+
+def test_una_pregunta_con_tema_propio_no_se_limita(cliente_llm, db_conn):
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+    doc_id = db_conn.execute("SELECT id FROM documents LIMIT 1").fetchone()["id"]
+    body = client.post(
+        "/ask",
+        params={"q": "cambio de turno", "stream": False},
+        json={"history": [{"q": "otra cosa", "a": "x [1].", "docs": [doc_id]}]},
+    ).json()
+    assert body["scoped_to_documents"] is None
+
+
+def test_el_prompt_no_deja_escaquearse_de_un_resumen():
+    """El modelo pedía "un resumen oficial" en lugar de resumir lo que tenía."""
+    from labrag.generation.base import SYSTEM_PROMPT
+
+    assert "RESUMIR" in SYSTEM_PROMPT
+    assert "No pidas \"un resumen oficial\"" in SYSTEM_PROMPT
+    assert "trabajo de síntesis" in SYSTEM_PROMPT

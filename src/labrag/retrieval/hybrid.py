@@ -39,6 +39,7 @@ class HybridRetriever:
         k: int = 5,
         doc_type: str | None = None,
         include_superseded: bool = False,
+        documents: list[int] | None = None,
     ) -> list[Hit]:
         query = (query or "").strip()
         if not query:
@@ -47,7 +48,11 @@ class HybridRetriever:
         # Se pide de mas a cada pasada: un fragmento que sale octavo en las dos
         # listas puede merecer estar entre los primeros del resultado.
         amplio = max(k * 3, 10)
-        kwargs = {"doc_type": doc_type, "include_superseded": include_superseded}
+        kwargs = {
+            "doc_type": doc_type,
+            "include_superseded": include_superseded,
+            "documents": documents,
+        }
 
         # Peso 0 = pasada desactivada, y no se ejecuta. Asi
         # HYBRID_WEIGHT_VECTOR=0 tambien evita pagar el coste de vectorizar la

@@ -40,7 +40,12 @@ resumas los fragmentos que no usas.
 7. Puede haber turnos anteriores de la conversación. Úsalos SOLO para entender \
 a qué se refiere la pregunta (pronombres, "y si...", "eso"). Los datos siguen \
 saliendo únicamente de los fragmentos de este turno: si el historial dice algo \
-que los fragmentos actuales no respaldan, no lo repitas como hecho."""
+que los fragmentos actuales no respaldan, no lo repitas como hecho.
+8. Si lo que te piden es RESUMIR, ampliar, explicar o traducir lo que ya se ha \
+mostrado, hazlo con los fragmentos de este turno. Eso no es información que \
+falte: es trabajo de síntesis sobre lo que tienes delante. No pidas "un resumen \
+oficial", ni "el documento completo", ni más documentación: resume lo que hay, \
+citando, y di qué partes no cubren los fragmentos si es el caso."""
 
 
 @dataclass(slots=True)

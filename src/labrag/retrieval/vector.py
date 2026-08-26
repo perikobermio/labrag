@@ -36,6 +36,7 @@ _SELECT = """
       JOIN documents d ON d.id = c.document_id
      WHERE c.embedding IS NOT NULL
        AND (%(doc_type)s::text IS NULL OR d.doc_type = %(doc_type)s::text)
+       AND (%(documents)s::bigint[] IS NULL OR d.id = ANY(%(documents)s))
        AND (%(include_superseded)s::bool OR NOT (d.meta ? 'superseded'))
      ORDER BY c.embedding <=> %(vector)s::vector
      LIMIT %(k)s
@@ -65,6 +66,7 @@ class VectorRetriever:
         k: int = 5,
         doc_type: str | None = None,
         include_superseded: bool = False,
+        documents: list[int] | None = None,
     ) -> list[Hit]:
         query = (query or "").strip()
         if not query:
@@ -84,6 +86,7 @@ class VectorRetriever:
                         "vector": vector,
                         "k": k,
                         "doc_type": doc_type,
+                        "documents": documents or None,
                         "include_superseded": include_superseded,
                     },
                 )

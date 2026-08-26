@@ -150,7 +150,23 @@ function historial() {
     if (t.rol !== 'usuario') continue
     const respuesta = turnos.value[i + 1]
     if (respuesta?.rol === 'sistema' && respuesta.answer) {
-      pares.push({ q: t.texto, a: respuesta.answer })
+      pares.push({
+        q: t.texto,
+        a: respuesta.answer,
+        // Documentos en los que se basó: si la siguiente pregunta solo habla de
+        // esta respuesta ("resúmemelo"), el servidor busca dentro de ellos.
+        // Se prefieren los CITADOS: son los que el modelo usó de verdad. Los
+        // recuperados incluyen documentos que no aportaron nada, y acotar con
+        // ellos no acota nada.
+        docs: [
+          ...new Set(
+            (respuesta.citations?.length
+              ? respuesta.citations
+              : respuesta.chunks || []
+            ).map((c) => c.document_id),
+          ),
+        ],
+      })
     }
   }
   return pares.slice(-MAX_HISTORIAL)

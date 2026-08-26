@@ -55,4 +55,8 @@ class Retriever(Protocol):
         k: int = 5,
         doc_type: str | None = None,
         include_superseded: bool = False,
+        # Limita la busqueda a documentos concretos. Lo usa una peticion del
+        # tipo "resumemelo": hay que buscar DENTRO del documento del que se
+        # estaba hablando, no en todo el corpus.
+        documents: list[int] | None = None,
     ) -> list[Hit]: ...

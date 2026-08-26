@@ -62,6 +62,7 @@ _SELECT = """
 # el tipo de un parametro que solo aparece en un IS NULL (AmbiguousParameter).
 _WHERE_COMUN = """
       AND (%(doc_type)s::text IS NULL OR d.doc_type = %(doc_type)s::text)
+      AND (%(documents)s::bigint[] IS NULL OR d.id = ANY(%(documents)s))
       AND (%(include_superseded)s::bool OR NOT (d.meta ? 'superseded'))
 """
 
@@ -83,6 +84,7 @@ class LexicalRetriever:
         k: int = 5,
         doc_type: str | None = None,
         include_superseded: bool = False,
+        documents: list[int] | None = None,
     ) -> list[Hit]:
         query = (query or "").strip()
         if not query:
@@ -91,6 +93,7 @@ class LexicalRetriever:
             "q": query,
             "k": k,
             "doc_type": doc_type,
+            "documents": documents or None,
             "include_superseded": include_superseded,
             "start_sel": _START_SEL,
             "stop_sel": _STOP_SEL,

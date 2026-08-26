@@ -143,6 +143,17 @@ def _ancla(historial: list) -> str | None:
     return None
 
 
+def solo_sobre_lo_anterior(pregunta: str) -> bool:
+    """La pregunta no aporta ningun tema propio: habla de la respuesta anterior.
+
+    Para estas ("resumemelo", "ampliame eso") no basta con buscar el tema en
+    todo el corpus: hay que buscar DENTRO del documento del que se hablaba, o
+    la mitad de los fragmentos serán de otros documentos y el modelo no podra
+    resumir nada.
+    """
+    return bool(pregunta.strip()) and not aporta_terminos(pregunta)
+
+
 def consulta_para_buscar(pregunta: str, historial: list) -> str:
     """Consulta con la que buscar: la pregunta, ampliada si es de seguimiento.
 
