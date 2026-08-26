@@ -1,0 +1,560 @@
+"""Tests de generacion. No llaman a ninguna API: usan un generador falso.
+
+Lo que se verifica aqui es lo que NO depende del proveedor: el prompt anclado,
+la resolucion de citas y el contrato del endpoint. Eso es lo que se mantiene
+igual cuando Claude se sustituya por el modelo local del NAS.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from labrag import config, generation
+from labrag.generation.base import build_user_prompt, resolve_citations
+from labrag.retrieval.base import Hit
+
+
+def hit(n: int, contenido: str, titulo="convenio", heading="Articulo 34") -> Hit:
+    return Hit(
+        chunk_id=100 + n,
+        document_id=7,
+        title=titulo,
+        doc_type="convenio",
+        heading_path=heading,
+        page_from=n,
+        page_to=n,
+        paginated=True,
+        content=contenido,
+        snippet=contenido[:40],
+        score=1.0 / n,
+        matched_by="tsquery",
+    )
+
+
+HITS = [hit(1, "Los cambios de turno se avisan con 48 horas."),
+        hit(2, "El permiso retribuido requiere justificacion.", heading="Articulo 35")]
+
+
+# ------------------------------------------------------------------ prompt
+
+
+def test_el_prompt_numera_los_fragmentos_desde_uno():
+    prompt = build_user_prompt("¿cuánto preaviso?", HITS)
+    assert "[1] convenio · Articulo 34 · p. 1" in prompt
+    assert "[2] convenio · Articulo 35 · p. 2" in prompt
+    assert "48 horas" in prompt
+    assert prompt.rstrip().endswith("Pregunta: ¿cuánto preaviso?")
+
+
+def test_el_sistema_prohibe_salirse_de_los_fragmentos():
+    from labrag.generation.base import SYSTEM_PROMPT
+
+    assert "ÚNICAMENTE" in SYSTEM_PROMPT
+    assert "No lo encuentro en la documentación disponible" in SYSTEM_PROMPT
+
+
+# ------------------------------------------------------------------ citas
+
+
+def test_cita_valida_se_resuelve_al_fragmento():
+    citas, invalidas = resolve_citations("Con 48 horas [1].", HITS)
+    assert invalidas == []
+    assert [c.marker for c in citas] == [1]
+    assert citas[0].chunk_id == 101
+    assert citas[0].page_from == 1
+
+
+def test_varias_citas_en_orden_y_sin_repetir():
+    citas, _ = resolve_citations("Primero [2], y ademas [1]. Ver tambien [2].", HITS)
+    assert [c.marker for c in citas] == [2, 1]
+
+
+def test_cita_inventada_se_denuncia_y_no_se_borra():
+    """Si el modelo cita un fragmento que no existe, hay que verlo."""
+    texto = "Segun el articulo 99 [7], no hay preaviso."
+    citas, invalidas = resolve_citations(texto, HITS)
+    assert citas == []
+    assert invalidas == [7]
+
+
+def test_respuesta_sin_citas():
+    citas, invalidas = resolve_citations("No lo encuentro en la documentación.", HITS)
+    assert (citas, invalidas) == ([], [])
+
+
+def test_pagina_omitida_si_el_documento_no_pagina():
+    sin_paginas = [hit(1, "texto")]
+    sin_paginas[0].paginated = False
+    citas, _ = resolve_citations("Ahi [1].", sin_paginas)
+    assert citas[0].page_from is None
+
+
+# ------------------------------------------------------------- proveedores
+
+
+def test_sin_proveedor_la_generacion_no_esta_disponible(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "none")
+    assert generation.describe()["enabled"] is False
+    with pytest.raises(generation.GeneratorUnavailable, match="modo busqueda"):
+        generation.get_generator()
+
+
+def test_proveedor_desconocido_lo_dice(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "gpt-casero")
+    with pytest.raises(generation.GeneratorUnavailable, match="desconocido"):
+        generation.get_generator()
+
+
+def test_ollama_se_construye_sin_credenciales(monkeypatch):
+    """El proveedor del NAS no necesita claves: solo la URL."""
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(config, "LLM_MODEL", "qwen3:4b")
+    gen = generation.get_generator()
+    assert (gen.provider, gen.model) == ("ollama", "qwen3:4b")
+    assert generation.describe() == {
+        "enabled": True, "provider": "ollama", "model": "qwen3:4b"
+    }
+
+
+def test_anthropic_sin_credenciales_da_mensaje_util(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "anthropic")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    estado = generation.describe()
+    if estado["enabled"]:
+        pytest.skip("hay credenciales de Anthropic en el entorno")
+    assert "ANTHROPIC_API_KEY" in estado["reason"]
+
+
+# -------------------------------------------------------------- endpoint /ask
+
+
+class GeneradorFalso:
+    """Generador de mentirijillas: devuelve un texto fijo, trozo a trozo."""
+
+    provider = "falso"
+    model = "test-1"
+
+    def __init__(self, texto: str):
+        self.texto = texto
+        self.visto: dict | None = None
+
+    def stream(self, question, hits, history=None):
+        self.visto = {
+            "question": question,
+            "hits": len(hits),
+            "history": list(history or []),
+        }
+        for palabra in self.texto.split(" "):
+            yield palabra + " "
+
+    def usage(self):
+        return {"input_tokens": 10, "output_tokens": 5}
+
+
+@pytest.fixture
+def cliente_llm(db_conn, tmp_path, monkeypatch):
+    """API con corpus real y un generador falso enchufado."""
+    from fastapi.testclient import TestClient
+
+    from labrag import api, db
+    from labrag.ingest import pipeline
+    from make_pdf import make_pdf
+
+    pipeline.ingest_file(
+        db_conn,
+        make_pdf(
+            tmp_path / "convenio.pdf",
+            ["Articulo 34. Cambios de turno.\n"
+             "Los cambios de turno deberan comunicarse con 48 horas de antelacion."],
+        ),
+        "convenio",
+        force=False,
+    )
+    db.close_pool()
+
+    def instalar(texto: str) -> GeneradorFalso:
+        gen = GeneradorFalso(texto)
+        monkeypatch.setattr(generation, "get_generator", lambda: gen)
+        monkeypatch.setattr(api.generation, "get_generator", lambda: gen)
+        return gen
+
+    with TestClient(api.app) as c:
+        yield c, instalar
+    db.close_pool()
+
+
+def sse_eventos(texto: str) -> list[tuple[str, dict]]:
+    """Parte una respuesta SSE en (evento, datos)."""
+    salida = []
+    for bloque in texto.strip().split("\n\n"):
+        lineas = dict(
+            linea.split(": ", 1) for linea in bloque.splitlines() if ": " in linea
+        )
+        if "event" in lineas:
+            salida.append((lineas["event"], json.loads(lineas["data"])))
+    return salida
+
+
+def test_ask_sin_stream_devuelve_respuesta_y_citas(cliente_llm):
+    client, instalar = cliente_llm
+    gen = instalar("Deben avisarte con 48 horas de antelación [1].")
+
+    body = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+
+    assert body["answer"].startswith("Deben avisarte")
+    assert body["chunks"], "la respuesta lleva siempre los fragmentos usados"
+    assert body["citations"][0]["chunk_id"] == body["chunks"][0]["chunk_id"]
+    assert body["invalid_markers"] == []
+    assert body["llm"] == {
+        "provider": "falso", "model": "test-1", "input_tokens": 10, "output_tokens": 5
+    }
+    # y el generador recibio la pregunta y los fragmentos
+    assert gen.visto == {"question": "cambio de turno", "hits": 1, "history": []}
+
+
+def test_ask_denuncia_citas_inventadas(cliente_llm):
+    client, instalar = cliente_llm
+    instalar("Segun el articulo 99 [4], no hay preaviso.")
+
+    body = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert body["invalid_markers"] == [4]
+    assert body["citations"] == []
+    assert "[4]" in body["answer"], "el texto no se manipula: se informa del problema"
+
+
+def test_ask_en_streaming(cliente_llm):
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+
+    with client.stream("POST", "/ask", params={"q": "cambio de turno"}) as res:
+        assert res.headers["content-type"].startswith("text/event-stream")
+        eventos = sse_eventos(res.read().decode())
+
+    tipos = [e for e, _ in eventos]
+    assert tipos[0] == "chunks", "los fragmentos llegan antes que el texto"
+    assert tipos[-1] == "done"
+    assert "delta" in tipos
+    texto = "".join(d["text"] for e, d in eventos if e == "delta")
+    assert texto.strip() == "Con 48 horas [1]."
+    final = eventos[-1][1]
+    assert final["citations"][0]["marker"] == 1
+
+
+def test_ask_sin_resultados_no_llama_al_modelo(cliente_llm):
+    client, instalar = cliente_llm
+    gen = instalar("esto no deberia generarse")
+
+    body = client.post(
+        "/ask", params={"q": "zorionak zuri urtebetetzean", "stream": False}
+    ).json()
+    assert body["answer"] is None
+    assert body["chunks"] == []
+    assert "no se ha consultado" in body["note"]
+    assert gen.visto is None, "sin fragmentos no hay nada que anclar: no se llama"
+
+
+def test_ask_sin_llm_configurada_da_503(cliente_llm, monkeypatch):
+    client, _ = cliente_llm
+    from labrag import api
+
+    def sin_llm():
+        raise generation.GeneratorUnavailable("no hay LLM configurada")
+
+    monkeypatch.setattr(api.generation, "get_generator", sin_llm)
+    r = client.post("/ask", params={"q": "turno"})
+    assert r.status_code == 503
+    assert "no hay LLM" in r.json()["detail"]
+
+
+def test_error_del_modelo_llega_al_navegador(cliente_llm):
+    client, instalar = cliente_llm
+
+    class Explota(GeneradorFalso):
+        def stream(self, question, hits, history=None):
+            yield "empiezo a "
+            raise RuntimeError("se cayo el modelo")
+
+    gen = Explota("")
+    from labrag import api
+
+    api.generation.get_generator = lambda: gen  # type: ignore[assignment]
+    try:
+        with client.stream("POST", "/ask", params={"q": "cambio de turno"}) as res:
+            eventos = sse_eventos(res.read().decode())
+    finally:
+        import importlib
+
+        importlib.reload(api.generation)
+    assert [e for e, _ in eventos][-1] == "error"
+    assert "se cayo el modelo" in eventos[-1][1]["detail"]
+
+
+def test_health_informa_del_estado_de_la_llm(cliente_llm, monkeypatch):
+    client, _ = cliente_llm  # sin generador falso: se mide el estado real
+    monkeypatch.setattr(config, "LLM_PROVIDER", "none")
+    llm = client.get("/health").json()["llm"]
+    assert llm["enabled"] is False
+    assert "modo busqueda" in llm["reason"]
+
+
+# ------------------------------------------------- variantes de cita por modelo
+
+
+@pytest.mark.parametrize(
+    "crudo,esperado",
+    [
+        ("Con 48 horas [1].", "Con 48 horas [1]."),
+        # lo que emite gpt-oss en Groq
+        ("Son 22 días【1†L1-L4】.", "Son 22 días[1]."),
+        ("Ver【2†L5】y【1†L1】.", "Ver[2]y[1]."),
+        # listas y prosa de modelos pequeños
+        ("Según [1, 3] procede.", "Según [1][3] procede."),
+        ("Ver [Fragmento 2].", "Ver [2]."),
+        # no se toca lo que no es una cita
+        ("El artículo 34.2 dice algo.", "El artículo 34.2 dice algo."),
+        # un numero de 4 cifras no es una cita: se deja intacto
+        ("Un intervalo [2020] no es cita", "Un intervalo [2020] no es cita"),
+    ],
+)
+def test_normaliza_las_variantes_de_cita(crudo, esperado):
+    from labrag.generation.base import normalize_markers
+
+    assert normalize_markers(crudo) == esperado
+
+
+def test_las_citas_de_gpt_oss_se_resuelven():
+    """Antes de normalizar, estas respuestas parecían no tener fuentes."""
+    texto = "Los fragmentos dicen 22 días【1†L1-L4】y también【2†L1-L4】."
+    citas, invalidas = resolve_citations(texto, HITS)
+    assert [c.marker for c in citas] == [1, 2]
+    assert invalidas == []
+
+
+# ------------------------------------------------------------------- cache
+
+
+def test_la_segunda_vez_no_llama_al_modelo(cliente_llm):
+    """Un F5 no debe gastar cuota: la URL lleva la pregunta."""
+    client, instalar = cliente_llm
+    gen = instalar("Con 48 horas [1].")
+
+    primera = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert primera["cached"] is False
+    assert gen.visto is not None
+
+    gen.visto = None
+    segunda = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert segunda["cached"] is True
+    assert gen.visto is None, "no debe volver a llamar al generador"
+    assert segunda["answer"] == primera["answer"]
+    assert segunda["citations"] == primera["citations"]
+
+
+def test_la_cache_ignora_tildes_y_mayusculas(cliente_llm):
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+    client.post("/ask", params={"q": "cambio de turno", "stream": False})
+    otra = client.post(
+        "/ask", params={"q": "  ¿CAMBIO DE TÚRNO?  ", "stream": False}
+    ).json()
+    assert otra["cached"] is True
+
+
+def test_nocache_fuerza_regenerar(cliente_llm):
+    client, instalar = cliente_llm
+    gen = instalar("Con 48 horas [1].")
+    client.post("/ask", params={"q": "cambio de turno", "stream": False})
+    gen.visto = None
+    body = client.post(
+        "/ask", params={"q": "cambio de turno", "stream": False, "nocache": True}
+    ).json()
+    assert body["cached"] is False
+    assert gen.visto is not None
+
+
+def test_cambiar_el_corpus_invalida_la_cache(cliente_llm, db_conn, tmp_path):
+    """Si se ingiere algo nuevo, las respuestas viejas dejan de valer."""
+    from make_pdf import make_pdf
+
+    from labrag.ingest import pipeline
+
+    client, instalar = cliente_llm
+    gen = instalar("Con 48 horas [1].")
+    client.post("/ask", params={"q": "cambio de turno", "stream": False})
+
+    pipeline.ingest_file(
+        db_conn,
+        make_pdf(tmp_path / "otro.pdf", ["Articulo 90. Turnos de noche.\nSe pagan aparte."]),
+        "convenio",
+        force=False,
+    )
+    gen.visto = None
+    body = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert body["cached"] is False, "el corpus cambió: hay que regenerar"
+    assert gen.visto is not None
+
+
+def test_no_se_cachea_una_respuesta_con_citas_inventadas(cliente_llm):
+    """Cachear una respuesta sospechosa la perpetuaría."""
+    client, instalar = cliente_llm
+    gen = instalar("Segun el articulo 99 [9], no hay preaviso.")
+
+    primera = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert primera["invalid_markers"] == [9]
+    gen.visto = None
+    segunda = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert segunda["cached"] is False
+    assert gen.visto is not None
+
+
+def test_se_puede_vaciar_la_cache(cliente_llm):
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+    client.post("/ask", params={"q": "cambio de turno", "stream": False})
+    assert client.delete("/cache").json()["deleted"] == 1
+    body = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert body["cached"] is False
+
+
+def test_la_cache_tambien_sirve_en_streaming(cliente_llm):
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+    client.post("/ask", params={"q": "cambio de turno", "stream": False})
+
+    with client.stream("POST", "/ask", params={"q": "cambio de turno"}) as res:
+        eventos = sse_eventos(res.read().decode())
+    assert [e for e, _ in eventos] == ["done"], "de caché llega de una vez"
+    assert eventos[0][1]["cached"] is True
+    assert eventos[0][1]["answer"]
+
+
+def test_sin_streaming_el_error_del_proveedor_es_un_codigo_http(cliente_llm):
+    """Un 500 pelado no dice nada; el límite de cuota debe verse como tal."""
+    client, instalar = cliente_llm
+
+    class Limitado(GeneradorFalso):
+        def stream(self, question, hits, history=None):
+            raise RuntimeError("groq devolvio 429 (limite del plan gratuito)")
+            yield  # pragma: no cover
+
+    from labrag import api
+
+    gen = Limitado("")
+    api.generation.get_generator = lambda: gen  # type: ignore[assignment]
+    try:
+        r = client.post("/ask", params={"q": "cambio de turno", "stream": False})
+    finally:
+        import importlib
+
+        importlib.reload(api.generation)
+    assert r.status_code == 429
+    assert "429" in r.json()["detail"]
+
+
+# --------------------------------------------------------------- historial
+
+
+def preguntar(client, q: str, historial: list[tuple[str, str]] | None = None) -> dict:
+    return client.post(
+        "/ask",
+        params={"q": q, "stream": False},
+        json={"history": [{"q": p, "a": r} for p, r in (historial or [])]},
+    ).json()
+
+
+def test_el_historial_llega_al_modelo(cliente_llm):
+    client, instalar = cliente_llm
+    gen = instalar("Con 48 horas [1].")
+
+    body = preguntar(
+        client, "¿y si son dos días?",
+        [("¿con cuánta antelación avisan de un cambio de turno?", "48 horas [1].")],
+    )
+    assert body["history_turns"] == 1
+    turnos = gen.visto["history"]
+    assert len(turnos) == 1
+    assert turnos[0].pregunta.endswith("cambio de turno?")
+    assert turnos[0].respuesta == "48 horas [1]."
+    # y la pregunta que se le manda al modelo es la original, no la ampliada
+    assert gen.visto["question"] == "¿y si son dos días?"
+
+
+def test_una_pregunta_de_seguimiento_amplia_la_busqueda(cliente_llm):
+    """Sin esto, "¿y si...?" no tiene ninguna palabra util para buscar."""
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+
+    body = preguntar(
+        client, "¿y en el turno de noche?",
+        [("cambio de turno", "Con 48 horas [1].")],
+    )
+    assert body["search_query"] == "cambio de turno ¿y en el turno de noche?"
+
+
+def test_una_pregunta_autonoma_no_se_amplia(cliente_llm):
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+    body = preguntar(
+        client, "¿Con cuánta antelación avisan de un cambio de turno?",
+        [("cuantas vacaciones tengo", "22 días [1].")],
+    )
+    assert body["search_query"] is None
+
+
+def test_el_historial_se_recorta_a_los_ultimos_turnos(cliente_llm, monkeypatch):
+    client, instalar = cliente_llm
+    gen = instalar("Con 48 horas [1].")
+    monkeypatch.setattr(config, "HISTORY_TURNS", 10)
+
+    historial = [(f"pregunta {i}", f"respuesta {i}") for i in range(25)]
+    preguntar(client, "cambio de turno", historial)
+    turnos = gen.visto["history"]
+    assert len(turnos) == 10, "se guardan los 10 ultimos"
+    assert turnos[0].pregunta == "pregunta 15"
+    assert turnos[-1].pregunta == "pregunta 24"
+
+
+def test_el_tope_de_tokens_manda_sobre_el_de_turnos(cliente_llm, monkeypatch):
+    """El historial compite con los fragmentos por el límite del proveedor."""
+    client, instalar = cliente_llm
+    gen = instalar("Con 48 horas [1].")
+    monkeypatch.setattr(config, "HISTORY_MAX_TOKENS", 400)
+
+    historial = [(f"pregunta {i} de turno", "respuesta larga " * 20) for i in range(10)]
+    preguntar(client, "cambio de turno", historial)
+    turnos = gen.visto["history"]
+    assert 0 < len(turnos) < 10, "el tope de tokens debe recortar"
+    assert turnos[-1].pregunta == "pregunta 9 de turno", "se conservan los recientes"
+
+
+def test_si_ni_un_turno_cabe_se_conserva_el_ultimo_recortado(cliente_llm, monkeypatch):
+    """Quedarse sin historial es peor: el turno anterior resuelve los "eso"."""
+    client, instalar = cliente_llm
+    gen = instalar("Con 48 horas [1].")
+    monkeypatch.setattr(config, "HISTORY_MAX_TOKENS", 40)
+
+    historial = [("cambio de turno antiguo", "x" * 4000),
+                 ("cambio de turno reciente", "y" * 4000)]
+    preguntar(client, "cambio de turno", historial)
+    turnos = gen.visto["history"]
+    assert len(turnos) == 1
+    assert turnos[0].pregunta == "cambio de turno reciente"
+    assert turnos[0].respuesta.endswith("[…]")
+    assert len(turnos[0].respuesta) < 4000
+
+
+def test_el_mismo_texto_con_otro_contexto_no_reusa_la_cache(cliente_llm):
+    """"¿y si son dos días?" significa otra cosa según lo anterior."""
+    client, instalar = cliente_llm
+    gen = instalar("Con 48 horas [1].")
+
+    primera = preguntar(client, "¿y eso?", [("cambio de turno", "48 horas [1].")])
+    assert primera["cached"] is False
+    repetida = preguntar(client, "¿y eso?", [("cambio de turno", "48 horas [1].")])
+    assert repetida["cached"] is True
+
+    gen.visto = None
+    otro = preguntar(client, "¿y eso?", [("cambio de turno de noche", "48 horas [1].")])
+    assert otro["cached"] is False, "otro contexto, otra respuesta"

@@ -1,0 +1,687 @@
+<script setup>
+import { computed, nextTick, onMounted, ref } from 'vue'
+import DocumentosPanel from './DocumentosPanel.vue'
+
+// El historial vive solo en la sesion del navegador: no hay persistencia
+// hasta que exista una razon para tenerla.
+const turnos = ref([])
+const pregunta = ref('')
+const cargando = ref(false)
+const salud = ref(null)
+// ?docs en la URL abre el panel de documentos, para poder enlazarlo.
+const panelAbierto = ref(false)
+const entrada = ref(null)
+const hilo = ref(null)
+
+// Turnos que se mandan al servidor. Él aplica además su propio tope de tokens.
+const MAX_HISTORIAL = 10
+
+const url = new URLSearchParams(location.search)
+// Selector oculto para comparar recuperadores a mano: ?retriever=lexical
+const retriever = url.get('retriever') || null
+const docType = url.get('doc_type') || null
+
+const puedeEnviar = computed(() => pregunta.value.trim() && !cargando.value)
+const conLlm = computed(() => salud.value?.llm?.enabled === true)
+const conVectores = computed(() => salud.value?.embeddings?.enabled === true)
+
+async function refrescarSalud() {
+  try {
+    salud.value = await (await fetch('health')).json()
+  } catch {
+    salud.value = { status: 'error' }
+  }
+}
+
+onMounted(async () => {
+  await refrescarSalud()
+  // Sin documentos no hay nada que consultar: se abre el panel de subida.
+  if (url.has('docs') || salud.value?.documents === 0) panelAbierto.value = true
+  entrada.value?.focus()
+  // ?q=... ejecuta la busqueda al abrir: hace que un resultado sea enlazable.
+  const inicial = url.get('q')
+  if (inicial) {
+    pregunta.value = inicial
+    preguntar()
+  }
+})
+
+async function alFondo() {
+  await nextTick()
+  hilo.value?.scrollTo({ top: hilo.value.scrollHeight, behavior: 'smooth' })
+}
+
+async function preguntar() {
+  const q = pregunta.value.trim()
+  if (!q || cargando.value) return
+  pregunta.value = ''
+  // El historial se calcula ANTES de apilar el turno nuevo: si no, la pregunta
+  // actual entraría en su propio contexto.
+  const contexto = historial()
+  turnos.value.push({ rol: 'usuario', texto: q })
+  cargando.value = true
+  // La URL refleja la ultima consulta, para poder compartirla.
+  history.replaceState(null, '', `?${new URLSearchParams({ q })}`)
+  alFondo()
+
+  // No se manda k: lo decide el servidor (LLM_TOP_K), que es quien conoce el
+  // límite de tokens por minuto del proveedor.
+  const params = new URLSearchParams({ q })
+  if (retriever) params.set('retriever', retriever)
+  if (docType) params.set('doc_type', docType)
+
+  try {
+    if (conLlm.value) await preguntarConLlm(params, contexto)
+    else await buscarSinLlm(params)
+  } catch (e) {
+    turnos.value.push({ rol: 'error', texto: e.message })
+  } finally {
+    cargando.value = false
+    alFondo()
+    entrada.value?.focus()
+  }
+}
+
+/** Modo búsqueda: sin LLM, solo fragmentos. */
+async function buscarSinLlm(params) {
+  const res = await fetch(`search?${params}`)
+  if (!res.ok) throw new Error(`la búsqueda devolvió ${res.status}`)
+  const datos = await res.json()
+  // Sin LLM los fragmentos SON la respuesta: aquí se muestran.
+  turnos.value.push({
+    rol: 'sistema', ...datos, abierto: {}, verFragmentos: true, id: siguienteId(),
+  })
+}
+
+/**
+ * Modo RAG: /ask por SSE. Los fragmentos llegan en el primer evento, así que
+ * las citas se pintan antes de que el modelo termine de escribir — en un
+ * modelo local sobre CPU esa diferencia se nota.
+ */
+/**
+ * Pares pregunta/respuesta de los turnos anteriores, del más antiguo al más
+ * reciente. El servidor no guarda sesiones: el historial lo manda el cliente,
+ * así que dos pestañas no se pisan la conversación. El recorte final (turnos y
+ * tokens) lo hace el servidor, que es quien conoce el límite del proveedor.
+ */
+function historial() {
+  const pares = []
+  for (let i = 0; i < turnos.value.length; i++) {
+    const t = turnos.value[i]
+    if (t.rol !== 'usuario') continue
+    const respuesta = turnos.value[i + 1]
+    if (respuesta?.rol === 'sistema' && respuesta.answer) {
+      pares.push({ q: t.texto, a: respuesta.answer })
+    }
+  }
+  return pares.slice(-MAX_HISTORIAL)
+}
+
+async function preguntarConLlm(params, contexto) {
+  const res = await fetch(`ask?${params}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ history: contexto }),
+  })
+  if (!res.ok) {
+    const detalle = await res.json().catch(() => ({}))
+    throw new Error(detalle.detail || `la consulta devolvió ${res.status}`)
+  }
+
+  turnos.value.push({
+    rol: 'sistema',
+    answer: '',
+    chunks: [],
+    citations: [],
+    invalid_markers: [],
+    generando: true,
+    abierto: {},
+    // Con respuesta redactada los fragmentos son el respaldo, no el contenido:
+    // se ocultan y se despliegan a voluntad.
+    verFragmentos: false,
+    id: siguienteId(),
+  })
+  // Hay que mutar el proxy reactivo que devuelve el array, NO el objeto
+  // literal que se acaba de insertar: mutar el original no repinta nada.
+  const turno = turnos.value[turnos.value.length - 1]
+  cargando.value = false  // desde aquí el indicador es el propio texto
+
+  const lector = res.body.getReader()
+  const decodificador = new TextDecoder()
+  let pendiente = ''
+
+  while (true) {
+    const { done, value } = await lector.read()
+    if (done) break
+    pendiente += decodificador.decode(value, { stream: true })
+    // Un evento SSE termina en línea en blanco; lo que quede se guarda.
+    const bloques = pendiente.split('\n\n')
+    pendiente = bloques.pop()
+    for (const bloque of bloques) aplicarEvento(turno, bloque)
+  }
+  turno.generando = false
+}
+
+function aplicarEvento(turno, bloque) {
+  let evento = 'message'
+  let crudo = ''
+  for (const linea of bloque.split('\n')) {
+    if (linea.startsWith('event: ')) evento = linea.slice(7).trim()
+    else if (linea.startsWith('data: ')) crudo += linea.slice(6)
+  }
+  if (!crudo) return
+  const datos = JSON.parse(crudo)
+
+  if (evento === 'chunks') turno.chunks = datos.chunks
+  else if (evento === 'delta') {
+    turno.answer += datos.text
+    alFondo()
+  } else if (evento === 'done') Object.assign(turno, datos, { generando: false })
+  else if (evento === 'error') {
+    turno.generando = false
+    turno.error = datos.detail
+  }
+}
+
+/**
+ * Parte el texto por los marcadores ** — los del resaltado del servidor y los
+ * de negrita que escribe la LLM, que son el mismo carácter. Sin v-html.
+ */
+function tramos(texto) {
+  const partes = (texto || '').split('**')
+  // Marcador impar (una LLM puede dejarse uno sin cerrar): se une el último
+  // trozo al anterior en lugar de poner en negrita todo el final.
+  if (partes.length % 2 === 0) partes[partes.length - 2] += partes.pop()
+  return partes.map((t, i) => ({ t, resaltado: i % 2 === 1 }))
+}
+
+/**
+ * Trocea la respuesta en texto, negritas y citas. Las citas son pinchables
+ * porque los fragmentos están ocultos por defecto: sin esto, un [3] no
+ * llevaría a ninguna parte.
+ */
+function piezas(texto) {
+  const salida = []
+  for (const tramo of tramos(texto)) {
+    if (tramo.resaltado) {
+      salida.push({ tipo: 'negrita', texto: tramo.t })
+      continue
+    }
+    let ultimo = 0
+    for (const m of tramo.t.matchAll(/\[(\d{1,2})\]/g)) {
+      if (m.index > ultimo) salida.push({ tipo: 'texto', texto: tramo.t.slice(ultimo, m.index) })
+      salida.push({ tipo: 'cita', texto: m[0], n: Number(m[1]) })
+      ultimo = m.index + m[0].length
+    }
+    if (ultimo < tramo.t.length) salida.push({ tipo: 'texto', texto: tramo.t.slice(ultimo) })
+  }
+  return salida
+}
+
+/** Despliega los fragmentos y lleva al que corresponde a la cita. */
+async function irACita(turno, n) {
+  turno.verFragmentos = true
+  await nextTick()
+  const destino = document.getElementById(`frag-${turno.id}-${n}`)
+  if (!destino) return
+  destino.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  destino.classList.add('destacado')
+  setTimeout(() => destino.classList.remove('destacado'), 1600)
+}
+
+let contador = 0
+const siguienteId = () => ++contador
+
+function enlaceDocumento(chunk) {
+  // Se enlaza el fichero original, no el JSON. El ancla #page=N la entienden
+  // los visores de PDF del navegador, asi que el documento abre en su pagina.
+  // source_url solo viene si DOCS_BASE_URL esta configurado en el .env.
+  const base = chunk.source_url || `documents/${chunk.document_id}/original`
+  return chunk.paginated && chunk.page_from
+    ? `${base}#page=${chunk.page_from}`
+    : base
+}
+
+function alternar(turno, id) {
+  turno.abierto[id] = !turno.abierto[id]
+}
+
+function limpiar() {
+  turnos.value = []
+  pregunta.value = ''
+  // Tambien se quita ?q= de la URL: si no, recargar volveria a lanzar la
+  // busqueda que acabamos de limpiar.
+  history.replaceState(null, '', location.pathname)
+  entrada.value?.focus()
+}
+</script>
+
+<template>
+  <div class="marco">
+    <header>
+      <div class="titulo">
+        <h1>Consulta documental</h1>
+        <nav>
+          <!-- Iconos con title y aria-label: un icono solo no dice qué hace. -->
+          <button
+            v-if="turnos.length"
+            class="icono"
+            title="Limpiar la conversación"
+            aria-label="Limpiar la conversación"
+            @click="limpiar"
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M4 6h12M8 6V4.5A1 1 0 0 1 9 3.5h2a1 1 0 0 1 1 1V6" />
+              <path d="M5.5 6l.7 9a1 1 0 0 0 1 1h5.6a1 1 0 0 0 1-1l.7-9" />
+              <path d="M8.5 9v4.5M11.5 9v4.5" />
+            </svg>
+          </button>
+          <button
+            class="icono"
+            :class="{ activo: panelAbierto }"
+            :title="panelAbierto ? 'Ocultar documentos' : 'Documentos'"
+            :aria-label="panelAbierto ? 'Ocultar documentos' : 'Documentos'"
+            :aria-pressed="panelAbierto"
+            @click="panelAbierto = !panelAbierto"
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M2.5 5.5a1 1 0 0 1 1-1h3.2l1.5 2h7.3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1z" />
+            </svg>
+          </button>
+        </nav>
+      </div>
+      <p class="estado" v-if="salud">
+        <template v-if="salud.status === 'ok'">
+          {{ salud.documents }} documentos · {{ salud.chunks }} fragmentos ·
+          <template v-if="conVectores">búsqueda semántica</template>
+          <template v-else>búsqueda textual</template>
+          <template v-if="conLlm"> · respuestas con {{ salud.llm.model }}</template>
+        </template>
+        <template v-else>sin conexión con el servidor</template>
+      </p>
+    </header>
+
+    <DocumentosPanel v-if="panelAbierto" :salud="salud" @cambio="refrescarSalud" />
+
+    <div class="hilo" ref="hilo">
+      <p class="vacio" v-if="!turnos.length">
+        <template v-if="conLlm">
+          Pregunta en lenguaje natural. La respuesta se redacta únicamente con
+          los fragmentos encontrados, y cada afirmación va citada: pincha la
+          cita para ir al documento original.
+        </template>
+        <template v-else>
+          Pregunta en lenguaje natural. De momento la búsqueda es textual: se
+          localizan los fragmentos que contienen tus palabras, todavía sin
+          respuesta redactada.
+        </template>
+      </p>
+
+      <template v-for="(turno, i) in turnos" :key="i">
+        <p v-if="turno.rol === 'usuario'" class="usuario">{{ turno.texto }}</p>
+
+        <p v-else-if="turno.rol === 'error'" class="error">{{ turno.texto }}</p>
+
+        <div v-else class="respuesta">
+          <p v-if="turno.answer" class="redactada">
+            <template v-for="(pieza, j) in piezas(turno.answer)" :key="j">
+              <strong v-if="pieza.tipo === 'negrita'">{{ pieza.texto }}</strong>
+              <button
+                v-else-if="pieza.tipo === 'cita'"
+                class="cita-marca"
+                :title="`Ver el fragmento ${pieza.n}`"
+                @click="irACita(turno, pieza.n)"
+              >
+                {{ pieza.texto }}
+              </button>
+              <template v-else>{{ pieza.texto }}</template>
+            </template>
+            <span v-if="turno.generando" class="cursor">▍</span>
+          </p>
+
+          <p v-if="turno.error" class="error">{{ turno.error }}</p>
+
+          <p v-if="turno.invalid_markers?.length" class="alarma">
+            Ojo: la respuesta cita
+            {{ turno.invalid_markers.map((n) => `[${n}]`).join(', ') }}, que no
+            corresponde a ningún fragmento recuperado. Comprueba el original
+            antes de darla por buena.
+          </p>
+
+          <p v-if="!turno.chunks.length && !turno.generando" class="sin-resultados">
+            <template v-if="conVectores">
+              No he encontrado nada relacionado con esa pregunta en los
+              documentos indexados.
+            </template>
+            <template v-else>
+              No he encontrado ningún fragmento con esas palabras. Prueba con los
+              términos que usaría el documento (por ejemplo «turno» en lugar de
+              «horario»): esta búsqueda todavía no entiende sinónimos.
+            </template>
+          </p>
+
+          <template v-else-if="turno.chunks.length">
+            <p v-if="turno.search_query" class="contexto">
+              Pregunta de seguimiento: se ha buscado
+              «{{ turno.search_query }}» usando la conversación.
+            </p>
+
+            <button
+              class="cabecera alternable"
+              :aria-expanded="turno.verFragmentos"
+              @click="turno.verFragmentos = !turno.verFragmentos"
+            >
+              <span class="flecha">{{ turno.verFragmentos ? '▾' : '▸' }}</span>
+              {{ turno.answer ? 'Basado en' : '' }} {{ turno.chunks.length }}
+              {{ turno.chunks.length === 1 ? 'fragmento' : 'fragmentos' }}
+              <span v-if="!turno.verFragmentos" class="pista">— ver las fuentes</span>
+            </button>
+
+            <article
+              v-for="(chunk, n) in turno.chunks"
+              v-show="turno.verFragmentos"
+              :id="`frag-${turno.id}-${n + 1}`"
+              :key="chunk.chunk_id"
+              class="fragmento"
+            >
+              <span class="numero">[{{ n + 1 }}]</span>
+              <p class="cita">
+                <a :href="enlaceDocumento(chunk)" target="_blank">{{
+                  chunk.citation
+                }}</a>
+                <span v-if="chunk.matched_by === 'trigram'" class="aproximado"
+                  >coincidencia aproximada</span
+                >
+              </p>
+
+              <p class="texto">
+                <template v-for="(tramo, j) in tramos(chunk.snippet)" :key="j">
+                  <strong v-if="tramo.resaltado" class="match">{{
+                    tramo.t
+                  }}</strong>
+                  <template v-else>{{ tramo.t }}</template>
+                </template>
+              </p>
+
+              <button class="mas" @click="alternar(turno, chunk.chunk_id)">
+                {{ turno.abierto[chunk.chunk_id] ? 'ocultar' : 'ver fragmento completo' }}
+              </button>
+              <pre v-if="turno.abierto[chunk.chunk_id]" class="completo">{{
+                chunk.content
+              }}</pre>
+            </article>
+          </template>
+        </div>
+      </template>
+
+      <p v-if="cargando" class="cargando">buscando…</p>
+    </div>
+
+    <form class="entrada" @submit.prevent="preguntar">
+      <input
+        ref="entrada"
+        v-model="pregunta"
+        type="text"
+        placeholder="¿Con cuánto tiempo deben avisarme de un cambio de turno?"
+        autocomplete="off"
+      />
+      <button type="submit" :disabled="!puedeEnviar">Buscar</button>
+    </form>
+  </div>
+</template>
+
+<style scoped>
+.marco {
+  max-width: 780px;
+  margin: 0 auto;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px;
+}
+
+header {
+  padding: 20px 0 12px;
+  border-bottom: 1px solid var(--borde);
+}
+.titulo {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+nav {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.icono {
+  background: none;
+  border: 0;
+  padding: 5px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--suave);
+  display: inline-flex;
+  line-height: 0;
+}
+.icono svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.icono:hover {
+  color: var(--acento);
+  background: var(--acento-flojo);
+}
+.icono.activo {
+  color: var(--acento);
+  background: var(--acento-flojo);
+}
+.icono:focus-visible {
+  outline: 2px solid var(--acento);
+  outline-offset: 1px;
+}
+h1 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.estado {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--suave);
+}
+
+.hilo {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 0;
+}
+
+.vacio {
+  color: var(--suave);
+  font-size: 14px;
+  max-width: 58ch;
+}
+
+.usuario {
+  background: var(--acento-flojo);
+  border-radius: var(--radio);
+  padding: 9px 13px;
+  margin: 0 0 14px auto;
+  max-width: 80%;
+  width: fit-content;
+}
+
+.error {
+  color: #a4322a;
+  font-size: 14px;
+}
+
+.respuesta {
+  margin-bottom: 26px;
+}
+.redactada {
+  margin: 0 0 12px;
+  white-space: pre-wrap;
+  font-size: 15.5px;
+}
+.cursor {
+  opacity: 0.5;
+}
+.alarma {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--aviso);
+  background: var(--panel);
+  color: var(--aviso);
+  font-size: 13px;
+}
+.cabecera,
+.sin-resultados {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--suave);
+}
+.alternable {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  cursor: pointer;
+  font: inherit;
+  color: var(--suave);
+}
+.alternable:hover {
+  color: var(--acento);
+}
+.flecha {
+  font-size: 10px;
+}
+.pista {
+  opacity: 0.75;
+}
+.contexto {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--suave);
+  font-style: italic;
+}
+.cita-marca {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--acento);
+  cursor: pointer;
+  font-weight: 600;
+}
+.cita-marca:hover {
+  text-decoration: underline;
+}
+.numero {
+  float: right;
+  font-size: 11px;
+  color: var(--suave);
+}
+.fragmento.destacado {
+  border-color: var(--acento);
+  box-shadow: 0 0 0 2px var(--acento-flojo);
+}
+.sin-resultados {
+  max-width: 58ch;
+}
+
+.fragmento {
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+.cita {
+  margin: 0 0 6px;
+  font-size: 12px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+.cita a {
+  color: var(--acento);
+  text-decoration: none;
+  font-weight: 600;
+}
+.cita a:hover {
+  text-decoration: underline;
+}
+.aproximado {
+  color: var(--aviso);
+}
+
+.texto {
+  margin: 0;
+}
+
+.mas {
+  margin-top: 8px;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--suave);
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.completo {
+  margin: 10px 0 0;
+  padding: 10px;
+  background: var(--fondo);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-x: auto;
+}
+
+.cargando {
+  color: var(--suave);
+  font-size: 14px;
+}
+
+.entrada {
+  display: flex;
+  gap: 8px;
+  padding: 12px 0 20px;
+  border-top: 1px solid var(--borde);
+}
+.entrada input {
+  flex: 1;
+  padding: 10px 12px;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  background: var(--panel);
+}
+.entrada input:focus {
+  outline: 2px solid var(--acento);
+  outline-offset: -1px;
+}
+.entrada button {
+  padding: 10px 18px;
+  border: 0;
+  border-radius: var(--radio);
+  background: var(--acento);
+  color: #fff;
+  cursor: pointer;
+}
+.entrada button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+</style>

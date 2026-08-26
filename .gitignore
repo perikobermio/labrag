@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+data/raw/*
+!data/raw/.gitkeep
+.pytest_cache/
+frontend/node_modules/
+src/labrag/static/
+docs/
+
+# Contenido real del convenio de EITB: no se publica.
+# Se quedan en local y siguen ejecutandose con `make test` / `make eval`.
+eval/questions.yaml
+tests/test_lang.py
+tests/test_followup.py
+tests/test_vector.py

@@ -1,0 +1,325 @@
+<script setup>
+import { computed, ref } from 'vue'
+
+const props = defineProps({ salud: Object })
+const emit = defineEmits(['cambio'])
+
+const documentos = ref([])
+const ficheros = ref([])
+const tipo = ref('')
+const subiendo = ref(false)
+const resultados = ref([])
+const error = ref(null)
+const arrastrando = ref(false)
+const input = ref(null)
+
+const aceptadas = computed(() => props.salud?.accepted?.join(', ') || '')
+const pendientes = computed(() => props.salud?.embeddings?.pending || 0)
+const limite = computed(() => props.salud?.max_upload_mb ?? '?')
+
+async function cargar() {
+  try {
+    documentos.value = (await (await fetch('documents')).json()).documents
+  } catch (e) {
+    error.value = 'no se pudo leer la lista de documentos'
+  }
+}
+cargar()
+
+function elegir(lista) {
+  resultados.value = []
+  error.value = null
+  ficheros.value = Array.from(lista || [])
+}
+
+function soltar(evento) {
+  arrastrando.value = false
+  elegir(evento.dataTransfer.files)
+}
+
+async function subir() {
+  if (!ficheros.value.length || subiendo.value) return
+  subiendo.value = true
+  error.value = null
+  const cuerpo = new FormData()
+  ficheros.value.forEach((f) => cuerpo.append('files', f))
+  if (tipo.value.trim()) cuerpo.append('doc_type', tipo.value.trim())
+
+  try {
+    const res = await fetch('ingest', { method: 'POST', body: cuerpo })
+    const datos = await res.json()
+    if (!res.ok) throw new Error(datos.detail || `el servidor devolvió ${res.status}`)
+    resultados.value = datos.results
+    ficheros.value = []
+    // La vectorización va en segundo plano: se vuelve a preguntar por el
+    // estado un rato después para que el aviso de "pendientes" se actualice.
+    setTimeout(() => emit('cambio'), 4000)
+    if (input.value) input.value.value = ''
+    await cargar()
+    emit('cambio')
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    subiendo.value = false
+  }
+}
+
+async function quitar(doc) {
+  if (!confirm(`¿Quitar «${doc.title}» del índice? El fichero no se borra.`)) return
+  await fetch(`documents/${doc.id}`, { method: 'DELETE' })
+  await cargar()
+  emit('cambio')
+}
+
+const ETIQUETAS = {
+  ingested: 'incorporado',
+  skipped: 'ya estaba (mismo contenido)',
+  rejected: 'rechazado',
+  failed: 'sin texto extraíble',
+}
+</script>
+
+<template>
+  <section class="panel">
+    <div
+      class="zona"
+      :class="{ activa: arrastrando }"
+      @dragover.prevent="arrastrando = true"
+      @dragleave.prevent="arrastrando = false"
+      @drop.prevent="soltar"
+    >
+      <input
+        ref="input"
+        id="ficheros"
+        type="file"
+        multiple
+        :accept="props.salud?.accepted?.join(',')"
+        @change="elegir($event.target.files)"
+      />
+      <label class="elegir" for="ficheros">Elegir ficheros</label>
+      <p v-if="ficheros.length" class="elegidos">
+        {{ ficheros.map((f) => f.name).join(', ') }}
+      </p>
+      <p class="ayuda">
+        Arrastra aquí los documentos o selecciónalos. Admitidos:
+        {{ aceptadas }} · máximo {{ limite }} MB por fichero.
+      </p>
+    </div>
+
+    <div class="acciones">
+      <input
+        v-model="tipo"
+        class="tipo"
+        type="text"
+        placeholder="tipo (convenio, manual…) — opcional"
+      />
+      <button :disabled="!ficheros.length || subiendo" @click="subir">
+        {{ subiendo ? 'incorporando…' : `Incorporar${ficheros.length ? ` (${ficheros.length})` : ''}` }}
+      </button>
+    </div>
+
+    <p v-if="error" class="error">{{ error }}</p>
+
+    <p v-if="pendientes" class="pendiente">
+      {{ pendientes }}
+      {{ pendientes === 1 ? 'fragmento' : 'fragmentos' }} pendiente{{ pendientes === 1 ? '' : 's' }}
+      de indexar: ya se encuentran por texto, pero todavía no por significado.
+      Tarda unos minutos en un documento largo.
+    </p>
+
+    <ul v-if="resultados.length" class="resultados">
+      <li v-for="r in resultados" :key="r.file" :class="r.status">
+        <span class="nombre">{{ r.file }}</span>
+        <span class="estado">{{ ETIQUETAS[r.status] || r.status }}</span>
+        <span v-if="r.detail" class="detalle">{{ r.detail }}</span>
+      </li>
+    </ul>
+
+    <h2>Documentos consultables</h2>
+    <p v-if="!documentos.length" class="ayuda">
+      Todavía no hay nada indexado.
+    </p>
+    <table v-else>
+      <tbody>
+        <tr v-for="doc in documentos" :key="doc.id">
+          <td>
+            <a :href="`documents/${doc.id}/original`" target="_blank">{{ doc.title }}</a>
+            <span v-if="doc.superseded" class="sustituido">sustituido</span>
+          </td>
+          <td class="meta">{{ doc.doc_type || '—' }}</td>
+          <td class="meta">
+            {{ doc.chunks }} {{ doc.chunks === 1 ? 'fragmento' : 'fragmentos' }}
+          </td>
+          <td><button class="quitar" @click="quitar(doc)">quitar</button></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</template>
+
+<style scoped>
+.panel {
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  background: var(--panel);
+  padding: 16px;
+  margin: 16px 0 4px;
+}
+
+.zona {
+  position: relative;
+  border: 1px dashed var(--borde);
+  border-radius: var(--radio);
+  padding: 14px;
+  text-align: center;
+}
+.zona.activa {
+  border-color: var(--acento);
+  background: var(--acento-flojo);
+}
+/* El control nativo se oculta: su texto no es traducible y desentona. */
+.zona input[type='file'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.elegir {
+  display: inline-block;
+  padding: 7px 14px;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  background: var(--fondo);
+  cursor: pointer;
+  font-size: 13.5px;
+}
+.elegir:hover {
+  border-color: var(--acento);
+}
+.zona input[type='file']:focus-visible + .elegir {
+  outline: 2px solid var(--acento);
+  outline-offset: 2px;
+}
+.elegidos {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  word-break: break-word;
+}
+
+.ayuda {
+  color: var(--suave);
+  font-size: 12.5px;
+  margin: 8px 0 0;
+}
+
+.acciones {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.tipo {
+  flex: 1;
+  padding: 8px 10px;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  background: var(--fondo);
+}
+.acciones button {
+  padding: 8px 16px;
+  border: 0;
+  border-radius: var(--radio);
+  background: var(--acento);
+  color: #fff;
+  cursor: pointer;
+}
+.acciones button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.error {
+  color: #a4322a;
+  font-size: 13px;
+}
+.pendiente {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--aviso);
+  color: var(--aviso);
+  font-size: 12.5px;
+}
+
+.resultados {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+.resultados li {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 3px 0;
+}
+.resultados .nombre {
+  font-weight: 600;
+}
+.resultados .estado {
+  color: var(--suave);
+}
+.resultados li.rejected .estado,
+.resultados li.failed .estado {
+  color: var(--aviso);
+}
+.resultados .detalle {
+  color: var(--suave);
+  flex-basis: 100%;
+}
+
+h2 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--suave);
+  margin: 20px 0 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+td {
+  padding: 6px 0;
+  border-top: 1px solid var(--borde);
+  vertical-align: baseline;
+}
+td a {
+  color: var(--acento);
+  text-decoration: none;
+  font-weight: 600;
+}
+td a:hover {
+  text-decoration: underline;
+}
+.meta {
+  color: var(--suave);
+  white-space: nowrap;
+  padding-left: 12px;
+}
+.sustituido {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--aviso);
+}
+.quitar {
+  background: none;
+  border: 0;
+  color: var(--suave);
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+  padding: 0 0 0 12px;
+}
+</style>
