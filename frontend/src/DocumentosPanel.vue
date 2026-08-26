@@ -115,6 +115,7 @@ async function quitar(doc) {
 const ETIQUETAS = {
   ingested: 'incorporado',
   skipped: 'ya estaba (mismo contenido)',
+  relocated: 'ya estaba, ruta actualizada',
   rejected: 'rechazado',
   failed: 'sin texto extraíble',
 }
@@ -180,6 +181,9 @@ const ETIQUETAS = {
         <template v-else>
           Escaneo terminado: {{ escaneo.ingested }} incorporado{{ escaneo.ingested === 1 ? '' : 's' }},
           {{ escaneo.skipped }} ya estaba{{ escaneo.skipped === 1 ? '' : 'n' }},
+          <template v-if="escaneo.relocated">
+            {{ escaneo.relocated }} con la ruta actualizada,
+          </template>
           {{ escaneo.failed }} sin texto
           <template v-if="escaneo.vectorized">
             · {{ escaneo.vectorized }} fragmentos vectorizados

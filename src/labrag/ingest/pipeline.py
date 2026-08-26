@@ -97,8 +97,18 @@ def ingest_file(
     doc_type: str | None,
     force: bool,
     chunk: bool = True,
+    relocate: bool = True,
 ) -> str:
-    """Devuelve 'ingested', 'skipped' o 'failed'."""
+    """Devuelve 'ingested', 'skipped', 'relocated' o 'failed'.
+
+    `relocate` distingue dos situaciones que se parecen y no son lo mismo:
+
+    - Escaneo o CLI: el mismo contenido en otra ruta significa que el fichero se
+      ha MOVIDO (o que cambio DOCS_PATH). Se actualiza la ruta.
+    - Subida: significa que alguien ha vuelto a subir algo que ya estaba. La
+      copia nueva es redundante y quien llama la borra; reubicar el documento a
+      esa copia seria justo lo contrario de lo que hace falta.
+    """
     try:
         doc = loaders.load(path, doc_type=doc_type)
     except (loaders.UnsupportedFormat, loaders.EmptyDocument) as exc:
@@ -107,10 +117,25 @@ def ingest_file(
 
     with conn.transaction():
         existing = conn.execute(
-            "SELECT id FROM documents WHERE sha256 = %s", (doc.sha256,)
+            "SELECT id, source_path FROM documents WHERE sha256 = %s", (doc.sha256,)
         ).fetchone()
         if existing:
             if not force:
+                if relocate and existing["source_path"] != doc.source_path:
+                    # Mismo contenido en otra ruta: el fichero se ha movido (o
+                    # se ha cambiado DOCS_PATH). Se actualiza la ruta en lugar
+                    # de saltarlo: si no, "ver el original" seguiria apuntando
+                    # al sitio viejo y se romperia al borrarlo.
+                    conn.execute(
+                        "UPDATE documents SET source_path = %s WHERE id = %s",
+                        (doc.source_path, existing["id"]),
+                    )
+                    log.info(
+                        "%s: mismo contenido que el documento %s, se actualiza la ruta",
+                        path.name,
+                        existing["id"],
+                    )
+                    return "relocated"
                 log.info("%s: ya ingerido (id=%s), se salta", path.name, existing["id"])
                 return "skipped"
             conn.execute("DELETE FROM documents WHERE id = %s", (existing["id"],))
@@ -178,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     base = target if target.is_dir() else target.parent
-    counts = {"ingested": 0, "skipped": 0, "failed": 0}
+    counts = {"ingested": 0, "skipped": 0, "failed": 0, "relocated": 0}
     with db.connect() as conn:
         for path in files:
             doc_type = args.doc_type or infer_doc_type(path, base)
@@ -187,9 +212,10 @@ def main(argv: list[str] | None = None) -> int:
             ] += 1
 
     log.info(
-        "resumen: %s ingeridos, %s saltados, %s fallidos",
+        "resumen: %s ingeridos, %s saltados, %s con la ruta actualizada, %s fallidos",
         counts["ingested"],
         counts["skipped"],
+        counts["relocated"],
         counts["failed"],
     )
     return 1 if counts["failed"] and not counts["ingested"] else 0

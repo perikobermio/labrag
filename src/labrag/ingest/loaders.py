@@ -108,7 +108,13 @@ def load(path: Path, doc_type: str | None = None) -> LoadedDocument:
         )
         meta["suspect_scanned"] = True
 
-    title = meta.get("pdf_title") or path.stem.replace("_", " ").strip()
+    # El titulo sale del NOMBRE DEL FICHERO, no del que lleva incrustado el PDF.
+    # Caso real: un PDF cuyo contenido es el protocolo contra el acoso laboral
+    # traia dentro "ANEXO III: Calendario de trabajo" (plantilla reutilizada sin
+    # actualizar la metadata), y la cita mostraba un documento equivocado. El
+    # nombre del fichero es lo que la persona reconoce y controla; el titulo
+    # incrustado se conserva en meta por si hace falta.
+    title = path.stem.replace("_", " ").strip()
     meta["extension"] = ext
     return LoadedDocument(
         source_path=str(path),

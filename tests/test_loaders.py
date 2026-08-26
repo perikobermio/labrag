@@ -51,3 +51,19 @@ def test_documento_vacio(tmp_path: Path):
     f.write_text("   \n\n", encoding="utf-8")
     with pytest.raises(loaders.EmptyDocument):
         loaders.load(f)
+
+
+def test_el_titulo_incrustado_en_el_pdf_no_manda(tmp_path: Path):
+    """Caso real: un PDF del protocolo de acoso decía dentro "Calendario de
+    trabajo", y la cita mostraba un documento equivocado."""
+    from make_pdf import make_pdf
+
+    pdf = make_pdf(tmp_path / "protocolo acoso laboral.pdf", ["Articulo 1. Ambito."])
+    # se le incrusta un titulo enganioso
+    datos = pdf.read_bytes().replace(
+        b"trailer<<", b"trailer<</Info<</Title(ANEXO III: Calendario)>>", 1
+    )
+    pdf.write_bytes(datos)
+
+    doc = loaders.load(pdf)
+    assert doc.title == "protocolo acoso laboral", "manda el nombre del fichero"

@@ -90,3 +90,28 @@ def test_reingesta_no_duplica_fragmentos(db_conn, tmp_path: Path):
         (str(pdf),),
     ).fetchone()
     assert row["n"] == 1
+
+
+def test_el_mismo_fichero_en_otra_ruta_actualiza_la_ruta(db_conn, tmp_path: Path):
+    """Al cambiar DOCS_PATH o mover un fichero, "ver el original" no debe romperse."""
+    viejo = tmp_path / "vieja" / "convenio.pdf"
+    nuevo = tmp_path / "nueva" / "convenio.pdf"
+    viejo.parent.mkdir()
+    nuevo.parent.mkdir()
+    make_pdf(viejo, ["Articulo 34. Turnos.\nAviso de 15 dias."])
+    nuevo.write_bytes(viejo.read_bytes())  # mismo contenido, otra ruta
+
+    assert pipeline.ingest_file(db_conn, viejo, "convenio", force=False) == "ingested"
+    assert pipeline.ingest_file(db_conn, nuevo, "convenio", force=False) == "relocated"
+
+    filas = db_conn.execute(
+        "SELECT source_path FROM documents WHERE sha256 IS NOT NULL"
+    ).fetchall()
+    assert len(filas) == 1, "no se duplica el documento"
+    assert filas[0]["source_path"] == str(nuevo)
+
+
+def test_la_misma_ruta_dos_veces_sigue_siendo_skipped(db_conn, tmp_path: Path):
+    pdf = make_pdf(tmp_path / "x.pdf", ["Articulo 1. Ambito.\nSe aplica a todos."])
+    pipeline.ingest_file(db_conn, pdf, None, force=False)
+    assert pipeline.ingest_file(db_conn, pdf, None, force=False) == "skipped"

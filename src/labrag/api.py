@@ -160,7 +160,15 @@ async def ingest(
             resultados.append({"file": nombre, "status": "rejected", "detail": str(exc)})
             continue
 
-        estado = ingest_file(conn, destino, upload.safe_doc_type(doc_type), force=False)
+        estado = ingest_file(
+            conn,
+            destino,
+            upload.safe_doc_type(doc_type),
+            force=False,
+            # Una subida duplicada se descarta; no se reubica el documento a la
+            # copia recien guardada.
+            relocate=False,
+        )
         if estado == "failed":
             # No dejamos basura en disco si no se pudo extraer texto.
             destino.unlink(missing_ok=True)

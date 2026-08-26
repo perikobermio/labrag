@@ -37,6 +37,7 @@ _estado: dict = {
     "processed": 0,
     "ingested": 0,
     "skipped": 0,
+    "relocated": 0,
     "failed": 0,
     "current": None,
     "results": [],
@@ -51,7 +52,9 @@ def estado() -> dict:
     # Solo los que aportan algo: lo incorporado y lo que fallo. Una carpeta con
     # 500 ficheros ya indexados no tiene que devolver 500 lineas de "skipped".
     copia["results"] = [
-        r for r in _estado["results"] if r["status"] in ("ingested", "failed")
+        r
+        for r in _estado["results"]
+        if r["status"] in ("ingested", "failed", "relocated")
     ][-100:]
     return copia
 
@@ -78,7 +81,7 @@ def escanear(vectorizar=None) -> dict:
     try:
         _estado.update(
             running=True, started_at=time.time(), finished_at=None, path=str(raiz),
-            total=0, processed=0, ingested=0, skipped=0, failed=0,
+            total=0, processed=0, ingested=0, skipped=0, relocated=0, failed=0,
             current=None, results=[], error=None, vectorized=0,
         )
 
@@ -104,7 +107,7 @@ def escanear(vectorizar=None) -> dict:
                 )
 
         _estado["current"] = None
-        if _estado["ingested"] and vectorizar is not None:
+        if (_estado["ingested"] or _estado["relocated"]) and vectorizar is not None:
             # Los vectores se generan aqui mismo y no en otra tarea de fondo:
             # asi el estado del escaneo refleja el trabajo completo y la
             # interfaz sabe cuando ha terminado de verdad.
