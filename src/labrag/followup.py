@@ -44,6 +44,38 @@ _VACIAS = frozenset(
     """.split()
 )
 
+# Raices de las peticiones SOBRE LO YA DICHO: "resumemelo", "ampliame eso",
+# "explicame mas", "traducelo". Tampoco dicen que buscar — dicen que hacer con
+# la respuesta anterior. Caso real que lo motivo: "puedes resumirmelo?" se
+# buscaba literalmente y el modelo resumia los fragmentos aleatorios que
+# salieran (vacaciones y dietas, en lugar del protocolo del que se hablaba).
+_META = (
+    "resum", "ampli", "explic", "aclar", "detall", "concret", "traduc",
+    "desarroll", "extend", "sintetiz", "puedes", "podrias", "dime", "dame",
+    "cuentame", "sigue", "continu", "repite", "reformul",
+)
+
+
+def _sin_contenido(palabra: str) -> bool:
+    """¿Esta palabra deja de decir de que se habla?"""
+    return (
+        len(palabra) <= 3
+        or palabra in _VACIAS
+        or palabra in _ANAFORAS
+        or palabra.startswith(_META)
+    )
+
+
+def aporta_terminos(pregunta: str) -> bool:
+    """¿La pregunta trae alguna palabra propia con la que buscar?
+
+    "explicame el articulo 34" si (articulo); "puedes resumirmelo" no.
+    """
+    return any(
+        not _sin_contenido(_sin_tildes(p))
+        for p in _PALABRA.findall(pregunta.lower())
+    )
+
 _PALABRA = re.compile(r"[0-9A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+")
 
 
@@ -68,12 +100,9 @@ def es_seguimiento(pregunta: str) -> bool:
     if _ANAFORAS.intersection(palabras[:4]):
         return True
     # Sin ninguna palabra con contenido propio, la pregunta no se sostiene sola
-    # ("¿cuántos?", "¿y eso?"). Con al menos una, si ("guarderia", "cuantos
-    # dias de vacaciones tengo"): la regla anterior era "menos de 5 palabras",
-    # y clasificaba como seguimiento preguntas perfectamente autonomas.
-    return not any(
-        len(p) > 3 and p not in _VACIAS and p not in _ANAFORAS for p in palabras
-    )
+    # ("¿cuántos?", "¿y eso?", "puedes resumirmelo"). Con al menos una, si
+    # ("guarderia", "explicame el articulo 34").
+    return not aporta_terminos(limpia)
 
 
 def _normalizar(texto: str) -> str:
@@ -140,6 +169,9 @@ def consulta_para_buscar(pregunta: str, historial: list) -> str:
 
     if not partes:
         return pregunta
-    ampliada = f"{' '.join(partes)} {pregunta}"
+    # La pregunta actual solo se anade si trae terminos propios: meter
+    # "puedes resumirmelo" en la consulta solo introduce ruido lexico.
+    cola = f" {pregunta}" if aporta_terminos(pregunta) else ""
+    ampliada = f"{' '.join(partes)}{cola}"
     log.info("seguimiento: se busca %r en lugar de %r", ampliada, pregunta)
     return ampliada
