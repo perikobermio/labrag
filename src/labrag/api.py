@@ -309,7 +309,9 @@ def ask(
     # ingerir o re-vectorizar algo las respuestas se regeneran solas.
     clave = cache.clave(
         conn, q, k=tope, retriever=retriever, doc_type=doc_type,
-        modelo=generador.model,
+        # La cadena entera identifica la configuracion: si contesta el relevo,
+        # la respuesta sirve igual y no interesa cachearla dos veces.
+        modelo=getattr(generador, "cadena", generador.model),
         # El historial entra en la clave: la misma pregunta con otro contexto
         # merece otra respuesta.
         historial="|".join(f"{t.pregunta}>{t.respuesta[:80]}" for t in historial),
@@ -384,7 +386,24 @@ def ask(
             raise HTTPException(estado, detalle) from exc
         return finalizar(texto)
 
-    return _sse(generador.stream(q, hits, historial), None, finalizar, payload_chunks)
+    return _sse(
+        generador.stream(q, hits, historial),
+        None,
+        finalizar,
+        payload_chunks,
+        generador,
+    )
+
+
+def _quien_contesta(generador) -> dict:
+    """Proveedor y modelo que estan atendiendo esta consulta."""
+    uso = generador.usage() if hasattr(generador, "usage") else {}
+    return {
+        "provider": uso.get("provider") or getattr(generador, "provider", "?"),
+        "model": getattr(generador, "model", uso.get("model", "?")),
+        "fallback_from": uso.get("fallback_from") or [],
+        "fallback_errors": uso.get("fallback_errors") or [],
+    }
 
 
 def _sse(
@@ -392,6 +411,7 @@ def _sse(
     cuerpo_fijo: dict | None = None,
     finalizar=None,
     chunks: list | None = None,
+    generador=None,
 ) -> StreamingResponse:
     """Envuelve la generacion en Server-Sent Events.
 
@@ -412,6 +432,12 @@ def _sse(
         partes = []
         try:
             for trozo in trozos:
+                if not partes and generador is not None:
+                    # Con una cadena de proveedores, quien contesta se decide
+                    # antes del primer token: se anuncia ya, sin esperar al
+                    # `done`, para que la interfaz etiquete la respuesta desde
+                    # que empieza a escribirse.
+                    yield sse("provider", _quien_contesta(generador))
                 partes.append(trozo)
                 yield sse("delta", {"text": trozo})
         except Exception as exc:  # el error llega al navegador, no se traga

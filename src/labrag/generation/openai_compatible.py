@@ -60,18 +60,13 @@ class OpenAICompatibleGenerator:
         provider: str | None = None,
     ):
         self.provider = provider or config.LLM_PROVIDER
-        # El preset se resuelve aqui, a partir del proveedor real, y no al
-        # importar config: asi el mensaje de error dice lo que de verdad falta
-        # aunque el proveedor se cambie en caliente.
-        preset = config.OPENAI_COMPATIBLE.get(self.provider, {})
-        self.model = model or config.LLM_MODEL or preset.get("model", "")
-        self.base_url = (
-            base_url or config.LLM_BASE_URL or preset.get("base_url", "")
-        ).rstrip("/")
+        # Las tres piezas se resuelven en config.*_de(proveedor), que aplica la
+        # regla de "las globales solo con un unico proveedor". Resolverlas aqui
+        # a mano fue la causa de que Gemini recibiera la URL de Groq.
+        self.model = model or config.modelo_de(self.provider)
+        self.base_url = (base_url or config.base_url_de(self.provider)).rstrip("/")
         self._api_key = (
-            api_key
-            if api_key is not None
-            else (config.LLM_API_KEY or os.environ.get(preset.get("key_env", ""), ""))
+            api_key if api_key is not None else config.clave_de(self.provider)
         )
         self._usage: dict = {}
 
@@ -80,7 +75,9 @@ class OpenAICompatibleGenerator:
                 f"falta la URL del proveedor {self.provider!r}: define LLM_BASE_URL"
             )
         if not self._api_key:
-            variable = preset.get("key_env", "LLM_API_KEY")
+            variable = config.OPENAI_COMPATIBLE.get(self.provider, {}).get(
+                "key_env", "LLM_API_KEY"
+            )
             raise MissingCredentials(
                 f"falta la clave de {self.provider}: pon {variable} en el .env"
             )
@@ -110,8 +107,21 @@ class OpenAICompatibleGenerator:
         mensajes.append({"role": "user", "content": build_user_prompt(question, hits)})
         return mensajes
 
+    def _extras(self) -> dict:
+        """Ajustes que solo entiende un proveedor concreto.
+
+        OpenRouter sirve modelos de razonamiento que, si no se les dice lo
+        contrario, VUELCAN SU RAZONAMIENTO COMO RESPUESTA: visto en produccion,
+        una respuesta entera de nemotron era "We need to answer... Look at
+        fragments..." en ingles y cortada por el limite de tokens.
+        """
+        if self.provider == "openrouter":
+            return {"reasoning": {"exclude": True}}
+        return {}
+
     def _cuerpo(self, question: str, hits: list[Hit], stream: bool, history) -> dict:
         return {
+            **self._extras(),
             "model": self.model,
             "stream": stream,
             "stream_options": {"include_usage": True} if stream else None,
@@ -132,7 +142,9 @@ class OpenAICompatibleGenerator:
         # trust_env se deja activo a proposito: un proveedor remoto puede
         # necesitar el proxy corporativo para salir a internet.
         try:
-            with httpx.Client(timeout=httpx.Timeout(180.0, connect=15.0)) as cliente:
+            with httpx.Client(
+                timeout=httpx.Timeout(config.LLM_READ_TIMEOUT, connect=15.0)
+            ) as cliente:
                 with cliente.stream(
                     "POST",
                     f"{self.base_url}/chat/completions",
@@ -147,6 +159,12 @@ class OpenAICompatibleGenerator:
                     yield from self._leer_sse(res)
         except httpx.ConnectError as exc:
             raise ConnectionError(explicar_conexion(exc)) from exc
+        except httpx.ReadTimeout as exc:
+            # Se traduce a TimeoutError para que la cadena lo reconozca como
+            # motivo de relevo y no como un fallo nuestro.
+            raise TimeoutError(
+                f"{self.provider} no contesto en {config.LLM_READ_TIMEOUT:.0f} s"
+            ) from exc
 
     def _leer_sse(self, res: httpx.Response) -> Iterator[str]:
         for linea in res.iter_lines():
@@ -179,13 +197,23 @@ class OpenAICompatibleGenerator:
 
     def _explicar(self, res: httpx.Response) -> str:
         """Traduce los errores mas frecuentes de los planes gratuitos."""
+        mensaje = ""
         try:
-            detalle = res.json().get("error", {})
-            mensaje = detalle.get("message") if isinstance(detalle, dict) else str(detalle)
+            cuerpo = res.json()
+            detalle = cuerpo.get("error", cuerpo)
+            if isinstance(detalle, dict):
+                # OpenAI y Groq usan error.message; Cerebras pone message en la
+                # raiz. Descartarlo perdia el texto mas util de la respuesta.
+                mensaje = detalle.get("message") or detalle.get("detail") or ""
+            else:
+                mensaje = str(detalle)
         except Exception:
+            mensaje = res.text[:300]
+        if not mensaje:
             mensaje = res.text[:300]
         pistas = {
             401: "clave invalida o ausente",
+            402: "la cuenta necesita facturacion activada para generar",
             403: "la clave no tiene permiso para este modelo",
             404: f"el modelo {self.model!r} no existe en {self.provider}",
             413: "el prompt es demasiado grande: baja LLM_TOP_K",

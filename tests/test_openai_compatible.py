@@ -164,6 +164,7 @@ def test_todos_los_presets_traen_url_y_modelo(proveedor):
 
 def test_la_fabrica_reconoce_los_proveedores_gratuitos(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(config, "LLM_PROVIDERS", ["groq"])
     monkeypatch.setattr(config, "LLM_API_KEY", "")
     monkeypatch.setattr(config, "LLM_BASE_URL", "")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
@@ -192,3 +193,66 @@ def test_error_de_conexion_llega_como_tal(gen, monkeypatch):
     )
     with pytest.raises(ConnectionError, match="no se pudo conectar"):
         list(g.stream("q", HITS))
+
+
+def test_el_mensaje_del_proveedor_no_se_pierde(servidor, monkeypatch):
+    """Cerebras pone `message` en la raíz, no dentro de `error`: se perdía."""
+    import json as _json
+
+    class Raiz(Falso):
+        estado = 402
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(402)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(
+                _json.dumps({"message": "Payment required. Visit your billing tab.",
+                             "code": "payment_required"}).encode()
+            )
+
+    import threading
+    from http.server import HTTPServer
+
+    from tests.test_generation import HITS
+
+    srv = HTTPServer(("127.0.0.1", 0), Raiz)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        g = OpenAICompatibleGenerator(
+            model="gpt-oss-120b", base_url=f"http://127.0.0.1:{srv.server_port}",
+            api_key="k", provider="cerebras",
+        )
+        with pytest.raises(httpx.HTTPStatusError) as fallo:
+            list(g.stream("q", HITS))
+    finally:
+        srv.shutdown()
+    mensaje = str(fallo.value)
+    assert "402" in mensaje
+    assert "facturacion activada" in mensaje
+    assert "billing tab" in mensaje, "el texto del proveedor debe llegar entero"
+
+
+def test_a_openrouter_se_le_pide_que_no_vuelque_su_razonamiento(servidor):
+    """Visto en producción: nemotron respondía con su propio razonamiento."""
+    from tests.test_generation import HITS
+
+    g = OpenAICompatibleGenerator(
+        model="nvidia/nemotron-3-super-120b-a12b:free", base_url=servidor,
+        api_key="k", provider="openrouter",
+    )
+    list(g.stream("q", HITS))
+    assert RECIBIDO["reasoning"] == {"exclude": True}
+
+
+def test_a_los_demas_no_se_les_manda_ese_campo(servidor):
+    """Groq y Mistral podrían rechazar un campo que no conocen."""
+    from tests.test_generation import HITS
+
+    for proveedor in ("groq", "mistral", "cerebras"):
+        g = OpenAICompatibleGenerator(
+            model="x", base_url=servidor, api_key="k", provider=proveedor
+        )
+        list(g.stream("q", HITS))
+        assert "reasoning" not in RECIBIDO, proveedor

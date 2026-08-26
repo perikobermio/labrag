@@ -23,12 +23,21 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     estado = describe()
-    print(f"LLM_PROVIDER = {config.LLM_PROVIDER}")
+    cadena = " -> ".join(config.LLM_PROVIDERS)
+    print(f"LLM_PROVIDER = {cadena}")
+    if len(config.LLM_PROVIDERS) > 1:
+        print("  (cadena de relevo: si el primero falla, contesta el siguiente)")
     if not estado["enabled"]:
         print(f"  NO disponible: {estado['reason']}")
         return 1
 
     gen = get_generator()
+    usables = getattr(gen, "nombres", None)
+    if usables:
+        print(f"  usables  = {', '.join(usables)}")
+        descartados = [p for p in config.LLM_PROVIDERS if p not in usables]
+        if descartados:
+            print(f"  sin usar = {', '.join(descartados)} (revisa su clave)")
     print(f"  modelo   = {gen.model}")
     for atributo, etiqueta in (("base_url", "url"), ("provider", "proveedor")):
         if valor := getattr(gen, atributo, None):

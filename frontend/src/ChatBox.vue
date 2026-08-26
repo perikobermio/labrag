@@ -1,9 +1,9 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import DocumentosPanel from './DocumentosPanel.vue'
 
-// El historial vive solo en la sesion del navegador: no hay persistencia
-// hasta que exista una razon para tenerla.
+// La conversacion vive en el navegador y se persiste en localStorage: un F5 no
+// debe perderla ni volver a preguntar al proveedor.
 const turnos = ref([])
 const pregunta = ref('')
 const cargando = ref(false)
@@ -16,6 +16,42 @@ const hilo = ref(null)
 // Turnos que se mandan al servidor. Él aplica además su propio tope de tokens.
 const MAX_HISTORIAL = 10
 
+// La conversación se guarda en el navegador, no en el servidor: es de quien la
+// tiene delante, sobrevive a un F5 y no crea sesiones que caducar. Se conservan
+// los últimos MAX_HISTORIAL pares, que es justo el contexto que se envía.
+const CLAVE_GUARDADO = 'labrag.conversacion.v1'
+
+function guardar() {
+  try {
+    // Los turnos a medias no se guardan: al restaurar quedaría un cursor
+    // parpadeando para siempre.
+    const limpios = turnos.value
+      .filter((t) => !t.generando)
+      .slice(-MAX_HISTORIAL * 2)
+    localStorage.setItem(CLAVE_GUARDADO, JSON.stringify(limpios))
+  } catch {
+    // Ventana privada, cuota llena o almacenamiento bloqueado: no pasa nada,
+    // la conversación sigue viva en memoria.
+  }
+}
+
+function restaurar() {
+  try {
+    const crudo = localStorage.getItem(CLAVE_GUARDADO)
+    if (!crudo) return
+    const guardados = JSON.parse(crudo)
+    if (!Array.isArray(guardados)) return
+    turnos.value = guardados.map((t) => ({
+      ...t,
+      generando: false,
+      abierto: t.abierto || {},
+      id: siguienteId(),
+    }))
+  } catch {
+    localStorage.removeItem(CLAVE_GUARDADO)
+  }
+}
+
 const url = new URLSearchParams(location.search)
 // Selector oculto para comparar recuperadores a mano: ?retriever=lexical
 const retriever = url.get('retriever') || null
@@ -24,6 +60,10 @@ const docType = url.get('doc_type') || null
 const puedeEnviar = computed(() => pregunta.value.trim() && !cargando.value)
 const conLlm = computed(() => salud.value?.llm?.enabled === true)
 const conVectores = computed(() => salud.value?.embeddings?.enabled === true)
+
+// Se persiste en cada cambio: es barato y evita perder la conversación si el
+// navegador se cierra de golpe.
+watch(turnos, guardar, { deep: true })
 
 async function refrescarSalud() {
   try {
@@ -34,16 +74,15 @@ async function refrescarSalud() {
 }
 
 onMounted(async () => {
+  restaurar()
   await refrescarSalud()
   // Sin documentos no hay nada que consultar: se abre el panel de subida.
   if (url.has('docs') || salud.value?.documents === 0) panelAbierto.value = true
-  entrada.value?.focus()
-  // ?q=... ejecuta la busqueda al abrir: hace que un resultado sea enlazable.
+  // ?q=... rellena el cuadro pero NO se envía: recargar la página no debe
+  // gastar una consulta del proveedor. El envío lo decide la persona.
   const inicial = url.get('q')
-  if (inicial) {
-    pregunta.value = inicial
-    preguntar()
-  }
+  if (inicial && !turnos.value.length) pregunta.value = inicial
+  entrada.value?.focus()
 })
 
 async function alFondo() {
@@ -173,6 +212,7 @@ function aplicarEvento(turno, bloque) {
   const datos = JSON.parse(crudo)
 
   if (evento === 'chunks') turno.chunks = datos.chunks
+  else if (evento === 'provider') turno.llm = { ...(turno.llm || {}), ...datos }
   else if (evento === 'delta') {
     turno.answer += datos.text
     alFondo()
@@ -249,6 +289,11 @@ function alternar(turno, id) {
 function limpiar() {
   turnos.value = []
   pregunta.value = ''
+  try {
+    localStorage.removeItem(CLAVE_GUARDADO)
+  } catch {
+    // ignorable: si no se puede escribir, tampoco había nada guardado
+  }
   // Tambien se quita ?q= de la URL: si no, recargar volveria a lanzar la
   // busqueda que acabamos de limpiar.
   history.replaceState(null, '', location.pathname)
@@ -341,6 +386,11 @@ function limpiar() {
 
           <p v-if="turno.error" class="error">{{ turno.error }}</p>
 
+          <p v-if="turno.llm?.stop_reason === 'length'" class="alarma">
+            La respuesta se ha cortado al llegar al límite de longitud. Vuelve a
+            preguntar de forma más concreta, o sube LLM_MAX_TOKENS.
+          </p>
+
           <p v-if="turno.invalid_markers?.length" class="alarma">
             Ojo: la respuesta cita
             {{ turno.invalid_markers.map((n) => `[${n}]`).join(', ') }}, que no
@@ -364,6 +414,23 @@ function limpiar() {
             <p v-if="turno.search_query" class="contexto">
               Pregunta de seguimiento: se ha buscado
               «{{ turno.search_query }}» usando la conversación.
+            </p>
+
+            <p v-if="turno.llm?.model" class="firma">
+              <span class="modelo">{{ turno.llm.model }}</span>
+              <span v-if="turno.llm.provider" class="proveedor">
+                · {{ turno.llm.provider }}</span>
+              <span v-if="turno.cached" class="proveedor"> · de caché</span>
+              <!-- El relevo solo se anuncia si ha pasado AHORA: en una
+                   respuesta de caché describiría un fallo del pasado, cuando a
+                   esos proveedores no se les ha preguntado. -->
+              <span
+                v-if="turno.llm.fallback_from?.length && !turno.cached"
+                class="relevo"
+              >
+                · relevo: {{ turno.llm.fallback_from.join(', ') }}
+                {{ turno.llm.fallback_from.length === 1 ? 'no respondió' : 'no respondieron' }}
+              </span>
             </p>
 
             <button
@@ -567,6 +634,17 @@ h1 {
 }
 .pista {
   opacity: 0.75;
+}
+.firma {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  color: var(--suave);
+}
+.firma .modelo {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.firma .relevo {
+  color: var(--aviso);
 }
 .contexto {
   margin: 0 0 8px;

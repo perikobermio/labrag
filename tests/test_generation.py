@@ -95,6 +95,7 @@ def test_pagina_omitida_si_el_documento_no_pagina():
 
 def test_sin_proveedor_la_generacion_no_esta_disponible(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "none")
+    monkeypatch.setattr(config, "LLM_PROVIDERS", ["none"])
     assert generation.describe()["enabled"] is False
     with pytest.raises(generation.GeneratorUnavailable, match="modo busqueda"):
         generation.get_generator()
@@ -102,6 +103,7 @@ def test_sin_proveedor_la_generacion_no_esta_disponible(monkeypatch):
 
 def test_proveedor_desconocido_lo_dice(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "gpt-casero")
+    monkeypatch.setattr(config, "LLM_PROVIDERS", ["gpt-casero"])
     with pytest.raises(generation.GeneratorUnavailable, match="desconocido"):
         generation.get_generator()
 
@@ -109,16 +111,18 @@ def test_proveedor_desconocido_lo_dice(monkeypatch):
 def test_ollama_se_construye_sin_credenciales(monkeypatch):
     """El proveedor del NAS no necesita claves: solo la URL."""
     monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(config, "LLM_PROVIDERS", ["ollama"])
     monkeypatch.setattr(config, "LLM_MODEL", "qwen3:4b")
     gen = generation.get_generator()
     assert (gen.provider, gen.model) == ("ollama", "qwen3:4b")
     assert generation.describe() == {
         "enabled": True, "provider": "ollama", "model": "qwen3:4b"
-    }
+    }, "un solo proveedor no se describe como cadena"
 
 
 def test_anthropic_sin_credenciales_da_mensaje_util(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "anthropic")
+    monkeypatch.setattr(config, "LLM_PROVIDERS", ["anthropic"])
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     estado = generation.describe()
@@ -294,6 +298,7 @@ def test_error_del_modelo_llega_al_navegador(cliente_llm):
 def test_health_informa_del_estado_de_la_llm(cliente_llm, monkeypatch):
     client, _ = cliente_llm  # sin generador falso: se mide el estado real
     monkeypatch.setattr(config, "LLM_PROVIDER", "none")
+    monkeypatch.setattr(config, "LLM_PROVIDERS", ["none"])
     llm = client.get("/health").json()["llm"]
     assert llm["enabled"] is False
     assert "modo busqueda" in llm["reason"]
@@ -558,3 +563,56 @@ def test_el_mismo_texto_con_otro_contexto_no_reusa_la_cache(cliente_llm):
     gen.visto = None
     otro = preguntar(client, "¿y eso?", [("cambio de turno de noche", "48 horas [1].")])
     assert otro["cached"] is False, "otro contexto, otra respuesta"
+
+
+def test_el_streaming_anuncia_quien_contesta_antes_de_acabar(cliente_llm):
+    """La interfaz debe poder etiquetar la respuesta desde que empieza."""
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+
+    with client.stream("POST", "/ask", params={"q": "cambio de turno"}) as res:
+        eventos = sse_eventos(res.read().decode())
+
+    tipos = [e for e, _ in eventos]
+    assert tipos.index("provider") < tipos.index("delta"), (
+        "el proveedor se anuncia antes del primer trozo de texto"
+    )
+    datos = next(d for e, d in eventos if e == "provider")
+    assert datos["provider"] == "falso"
+    assert datos["model"] == "test-1"
+    assert datos["fallback_from"] == []
+
+
+def test_el_streaming_dice_de_quien_es_el_relevo(cliente_llm):
+    """Tras un relevo, la respuesta lleva de quién viene y por qué."""
+    from labrag import api
+    from labrag.generation.chain import ChainGenerator
+
+    client, instalar = cliente_llm
+    gen = instalar("da igual")
+
+    class Caido(GeneradorFalso):
+        provider = "groq"
+
+        def stream(self, question, hits, history=None):
+            raise RuntimeError("groq devolvio 429 (limite alcanzado)")
+            yield  # pragma: no cover
+
+    relevo = GeneradorFalso("Contesto yo [1].")
+    relevo.provider = "mistral"
+    relevo.model = "mistral-medium-latest"
+    cadena = ChainGenerator([Caido(""), relevo], ["groq", "mistral"])
+    api.generation.get_generator = lambda: cadena  # type: ignore[assignment]
+    try:
+        with client.stream("POST", "/ask", params={"q": "cambio de turno"}) as res:
+            eventos = sse_eventos(res.read().decode())
+    finally:
+        import importlib
+
+        importlib.reload(api.generation)
+
+    datos = next(d for e, d in eventos if e == "provider")
+    assert datos["provider"] == "mistral"
+    assert datos["model"] == "mistral-medium-latest"
+    assert datos["fallback_from"] == ["groq"]
+    assert "429" in datos["fallback_errors"][0]
