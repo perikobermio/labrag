@@ -1,8 +1,16 @@
 """Cache de respuestas generadas.
 
-La clave incluye el estado del corpus: si se ingiere, se retrocea o se
-re-vectoriza algo, las claves antiguas dejan de coincidir y las respuestas se
-regeneran solas. No hace falta invalidar a mano ni acordarse de hacerlo.
+La clave incluye dos cosas, y la segunda se aprendio de un fallo real:
+
+1. **El estado del corpus**: si se ingiere, se retrocea o se re-vectoriza algo,
+   las claves antiguas dejan de coincidir.
+2. **La version del comportamiento**: el prompt del sistema y la logica de
+   recuperacion. Sin esto, tras arreglar un fallo de respuesta la cache seguia
+   sirviendo la respuesta MALA — que es exactamente lo que paso al corregir el
+   "no lo encuentro" de las peticiones de resumen.
+
+El prompt entra por su hash, asi que editarlo invalida solo; los cambios de
+logica hay que reflejarlos subiendo VERSION_LOGICA.
 """
 from __future__ import annotations
 
@@ -13,7 +21,20 @@ import unicodedata
 
 import psycopg
 
+from .generation.base import SYSTEM_PROMPT
+
 log = logging.getLogger("labrag.cache")
+
+# Subir a mano cuando cambie COMO se responde sin que cambie el prompt:
+# recuperacion, ampliacion de consultas de seguimiento, acotado por documento...
+# El prompt no hace falta: entra por su hash.
+VERSION_LOGICA = "2"
+
+
+def version_comportamiento() -> str:
+    """Huella de lo que determina la respuesta, aparte del corpus."""
+    huella = hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:12]
+    return f"{VERSION_LOGICA}:{huella}"
 
 
 def version_corpus(conn: psycopg.Connection) -> str:
@@ -36,7 +57,7 @@ def _normalizar(pregunta: str) -> str:
 
 
 def clave(conn: psycopg.Connection, pregunta: str, **parametros) -> str:
-    partes = [_normalizar(pregunta), version_corpus(conn)]
+    partes = [_normalizar(pregunta), version_corpus(conn), version_comportamiento()]
     partes += [f"{k}={v}" for k, v in sorted(parametros.items())]
     return hashlib.sha256("|".join(partes).encode()).hexdigest()
 

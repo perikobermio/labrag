@@ -656,3 +656,55 @@ def test_el_prompt_no_deja_escaquearse_de_un_resumen():
     assert "RESUMIR" in SYSTEM_PROMPT
     assert "No pidas \"un resumen oficial\"" in SYSTEM_PROMPT
     assert "trabajo de síntesis" in SYSTEM_PROMPT
+
+
+def test_cambiar_el_prompt_invalida_la_cache(cliente_llm, monkeypatch):
+    """El fallo real: tras arreglar una respuesta mala, la caché seguía
+    sirviendo la mala."""
+    from labrag import cache
+    from labrag.generation import base
+
+    client, instalar = cliente_llm
+    gen = instalar("Respuesta con el prompt viejo [1].")
+    primera = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert primera["cached"] is False
+
+    # se "arregla" el prompt
+    monkeypatch.setattr(base, "SYSTEM_PROMPT", base.SYSTEM_PROMPT + "\n9. Regla nueva.")
+    monkeypatch.setattr(cache, "SYSTEM_PROMPT", base.SYSTEM_PROMPT)
+    gen.visto = None
+    segunda = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert segunda["cached"] is False, "con otro prompt hay que regenerar"
+    assert gen.visto is not None
+
+
+def test_cambiar_la_version_de_logica_invalida_la_cache(cliente_llm, monkeypatch):
+    from labrag import cache
+
+    client, instalar = cliente_llm
+    gen = instalar("Con 48 horas [1].")
+    client.post("/ask", params={"q": "cambio de turno", "stream": False})
+
+    monkeypatch.setattr(cache, "VERSION_LOGICA", "999")
+    gen.visto = None
+    body = client.post("/ask", params={"q": "cambio de turno", "stream": False}).json()
+    assert body["cached"] is False
+    assert gen.visto is not None
+
+
+def test_acotar_a_un_documento_no_reusa_la_respuesta_sin_acotar(cliente_llm, db_conn):
+    """Acotar cambia los fragmentos, así que cambia la respuesta."""
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+    doc_id = db_conn.execute("SELECT id FROM documents LIMIT 1").fetchone()["id"]
+
+    sin_acotar = client.post(
+        "/ask", params={"q": "resumemelo", "stream": False},
+        json={"history": [{"q": "cambio de turno", "a": "x [1].", "docs": []}]},
+    ).json()
+    acotada = client.post(
+        "/ask", params={"q": "resumemelo", "stream": False},
+        json={"history": [{"q": "cambio de turno", "a": "x [1].", "docs": [doc_id]}]},
+    ).json()
+    assert sin_acotar["cached"] is False
+    assert acotada["cached"] is False, "otra acotación, otra clave"

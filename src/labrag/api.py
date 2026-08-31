@@ -371,6 +371,8 @@ def ask(
         # La cadena entera identifica la configuracion: si contesta el relevo,
         # la respuesta sirve igual y no interesa cachearla dos veces.
         modelo=getattr(generador, "cadena", generador.model),
+        # Acotar a unos documentos cambia la respuesta: forma parte de la clave.
+        documentos=",".join(map(str, documentos or [])),
         # El historial entra en la clave: la misma pregunta con otro contexto
         # merece otra respuesta.
         historial="|".join(f"{t.pregunta}>{t.respuesta[:80]}" for t in historial),
