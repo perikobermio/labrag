@@ -53,6 +53,19 @@ RETRIEVER = _env("RETRIEVER", "hybrid").strip().lower()
 API_HOST = _env("API_HOST", "127.0.0.1")
 API_PORT = int(_env("API_PORT", "8002"))
 
+# --- OCR de PDFs escaneados ------------------------------------------------
+OCR_ENABLED = _env("OCR_ENABLED", "true").lower() in ("1", "true", "yes")
+# Idiomas para tesseract, separados por "+". El orden importa poco; incluir
+# demasiados solo ralentiza.
+OCR_LANGS = _env("OCR_LANGS", "spa+eus")
+# Carpeta con los .traineddata. Vacio = los del sistema. Se usa una propia
+# cuando el sistema no trae los idiomas y no se puede instalar como root.
+TESSDATA_PREFIX = Path(_env("TESSDATA_PREFIX", "")) if _env("TESSDATA_PREFIX", "") else None
+# El OCR es lento: minutos en un documento de decenas de paginas.
+OCR_TIMEOUT = float(_env("OCR_TIMEOUT", "1800"))
+OCR_ROTATE = _env("OCR_ROTATE", "true").lower() in ("1", "true", "yes")
+OCR_DESKEW = _env("OCR_DESKEW", "true").lower() in ("1", "true", "yes")
+
 # --- FASE 6: embeddings ---------------------------------------------------
 # Local por defecto: un modelo de embeddings pequenio cabe en un N100, no tiene
 # limite de peticiones y no manda cada consulta a un tercero.

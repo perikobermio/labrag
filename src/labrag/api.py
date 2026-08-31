@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 
 from pydantic import BaseModel, Field
 
-from . import cache, config, db, embeddings, followup, generation
+from . import cache, config, db, embeddings, followup, generation, ocr
 from .ingest import loaders, scan, upload
 from .ingest.pipeline import ingest_file
 from .retrieval.base import Hit
@@ -81,6 +81,7 @@ def health(conn: psycopg.Connection = Depends(get_conn)) -> dict:
         "retrievers": sorted(RETRIEVERS),
         "llm": generation.describe(),
         "embeddings": _estado_embeddings(conn),
+        "ocr": ocr.comprobar(),
         "retriever": DEFAULT_RETRIEVER,
         "docs_path": str(config.DOCS_PATH),
         "accepted": sorted(loaders.SUPPORTED),

@@ -114,6 +114,12 @@ def ingest_file(
     except (loaders.UnsupportedFormat, loaders.EmptyDocument) as exc:
         log.warning("%s", exc)
         return "failed"
+    except Exception as exc:
+        # Un PDF corrupto hace estallar a pypdf con cualquier cosa (IndexError,
+        # KeyError...). Visto en la carpeta real. Sin esto, un solo fichero malo
+        # aborta el escaneo entero y los demas se quedan sin indexar.
+        log.warning("%s: no se pudo leer (%s: %s)", path.name, type(exc).__name__, exc)
+        return "failed"
 
     with conn.transaction():
         existing = conn.execute(

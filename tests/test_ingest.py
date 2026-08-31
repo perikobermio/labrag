@@ -115,3 +115,16 @@ def test_la_misma_ruta_dos_veces_sigue_siendo_skipped(db_conn, tmp_path: Path):
     pdf = make_pdf(tmp_path / "x.pdf", ["Articulo 1. Ambito.\nSe aplica a todos."])
     pipeline.ingest_file(db_conn, pdf, None, force=False)
     assert pipeline.ingest_file(db_conn, pdf, None, force=False) == "skipped"
+
+
+def test_un_pdf_corrupto_no_aborta_la_tanda(db_conn, tmp_path: Path):
+    """Visto en la carpeta real: un PDF hacía estallar a pypdf con IndexError.
+
+    Sin esto, un solo fichero malo dejaba sin indexar a todos los demás.
+    """
+    roto = tmp_path / "roto.pdf"
+    roto.write_bytes(b"%PDF-1.4\n" + b"basura que no es un PDF\n" * 20)
+    bueno = make_pdf(tmp_path / "bueno.pdf", ["Articulo 1. Ambito.\nSe aplica a todos."])
+
+    assert pipeline.ingest_file(db_conn, roto, None, force=False) == "failed"
+    assert pipeline.ingest_file(db_conn, bueno, None, force=False) == "ingested"
