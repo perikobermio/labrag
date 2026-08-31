@@ -10,6 +10,8 @@ const cargando = ref(false)
 const salud = ref(null)
 // ?docs en la URL abre el panel de documentos, para poder enlazarlo.
 const panelAbierto = ref(false)
+// Ruta que se está mostrando para copiar: {id, ruta, copiada}.
+const rutaMostrada = ref(null)
 const entrada = ref(null)
 const hilo = ref(null)
 
@@ -288,14 +290,49 @@ async function irACita(turno, n) {
 let contador = 0
 const siguienteId = () => ++contador
 
+/**
+ * Enlace del documento, por orden de preferencia:
+ *  1. source_url — una URL pública de verdad (DOCS_BASE_URL), si está definida
+ *  2. file_url — la ruta natural en disco, si DOCS_LINK_MODE=file
+ *  3. la API, que sirve el fichero y siempre abre
+ * El ancla #page=N la respetan los visores de PDF del navegador.
+ */
 function enlaceDocumento(chunk) {
-  // Se enlaza el fichero original, no el JSON. El ancla #page=N la entienden
-  // los visores de PDF del navegador, asi que el documento abre en su pagina.
-  // source_url solo viene si DOCS_BASE_URL esta configurado en el .env.
-  const base = chunk.source_url || `documents/${chunk.document_id}/original`
-  return chunk.paginated && chunk.page_from
-    ? `${base}#page=${chunk.page_from}`
-    : base
+  const base =
+    chunk.source_url ||
+    (esRutaLocal(chunk) ? chunk.file_url : null) ||
+    `documents/${chunk.document_id}/original`
+  const ancla = chunk.paginated && chunk.page_from ? `#page=${chunk.page_from}` : ''
+  return `${base}${ancla}`
+}
+
+function enlaceViaApp(chunk) {
+  const ancla = chunk.paginated && chunk.page_from ? `#page=${chunk.page_from}` : ''
+  return `documents/${chunk.document_id}/original${ancla}`
+}
+
+function esRutaLocal(chunk) {
+  return !chunk.source_url && salud.value?.link_mode === 'file' && !!chunk.file_url
+}
+
+/**
+ * Los navegadores BLOQUEAN abrir file:// desde una página http ("Not allowed to
+ * load local resource"), así que pulsar la ruta natural no puede abrir nada.
+ * Lo que se hace es MOSTRARLA, seleccionada y lista para copiar, e intentar
+ * además el portapapeles. Se muestra siempre y no solo cuando el portapapeles
+ * falla: si el navegador lo deniega —headless, permisos, contexto no seguro—
+ * un clic que no produce nada visible es peor que no tener la función.
+ * El enlace «abrir» de al lado sí abre el documento, servido por la API.
+ */
+async function mostrarRuta(chunk) {
+  const ruta = chunk.local_path || chunk.file_url
+  rutaMostrada.value = { id: chunk.chunk_id, ruta, copiada: false }
+  try {
+    await navigator.clipboard.writeText(ruta)
+    if (rutaMostrada.value?.id === chunk.chunk_id) rutaMostrada.value.copiada = true
+  } catch {
+    // Se queda visible para copiarla a mano.
+  }
 }
 
 function alternar(turno, id) {
@@ -469,13 +506,38 @@ function limpiar() {
             >
               <span class="numero">[{{ n + 1 }}]</span>
               <p class="cita">
-                <a :href="enlaceDocumento(chunk)" target="_blank">{{
-                  chunk.citation
-                }}</a>
+                <a
+                  :href="enlaceDocumento(chunk)"
+                  :title="chunk.local_path || ''"
+                  target="_blank"
+                  @click="esRutaLocal(chunk) && ($event.preventDefault(), mostrarRuta(chunk))"
+                  >{{ chunk.citation }}</a
+                >
+                <a
+                  v-if="esRutaLocal(chunk)"
+                  class="via-app"
+                  :href="enlaceViaApp(chunk)"
+                  target="_blank"
+                  title="Abrir en el navegador, servido por la aplicación"
+                  >abrir</a
+                >
+                <span
+                  v-if="rutaMostrada?.id === chunk.chunk_id"
+                  class="copiada"
+                  >{{ rutaMostrada.copiada ? 'ruta copiada' : 'copia la ruta:' }}</span
+                >
                 <span v-if="chunk.matched_by === 'trigram'" class="aproximado"
                   >coincidencia aproximada</span
                 >
               </p>
+
+              <input
+                v-if="rutaMostrada?.id === chunk.chunk_id"
+                class="ruta"
+                readonly
+                :value="rutaMostrada.ruta"
+                @focus="$event.target.select()"
+              />
 
               <p class="texto">
                 <template v-for="(tramo, j) in tramos(chunk.snippet)" :key="j">
@@ -718,6 +780,23 @@ h1 {
 }
 .aproximado {
   color: var(--aviso);
+}
+.via-app,
+.copiada {
+  font-weight: 400;
+  color: var(--suave);
+}
+.copiada {
+  color: var(--acento);
+}
+.ruta {
+  width: 100%;
+  margin: 4px 0 8px;
+  padding: 5px 7px;
+  border: 1px solid var(--acento);
+  border-radius: 6px;
+  background: var(--fondo);
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .texto {

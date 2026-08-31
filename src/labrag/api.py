@@ -17,6 +17,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.request import pathname2url
 
 import psycopg
 from fastapi import (
@@ -82,6 +83,7 @@ def health(conn: psycopg.Connection = Depends(get_conn)) -> dict:
         "llm": generation.describe(),
         "embeddings": _estado_embeddings(conn),
         "ocr": ocr.comprobar(),
+        "link_mode": config.DOCS_LINK_MODE,
         "retriever": DEFAULT_RETRIEVER,
         "docs_path": str(config.DOCS_PATH),
         "accepted": sorted(loaders.SUPPORTED),
@@ -544,8 +546,15 @@ def documents(conn: psycopg.Connection = Depends(get_conn)) -> dict:
         """
     ).fetchall()
     for fila in rows:
-        fila["path"] = _ruta_relativa(fila.pop("source_path"))
-    return {"documents": rows, "root": str(config.DOCS_PATH)}
+        absoluta = fila.pop("source_path")
+        fila["path"] = _ruta_relativa(absoluta)
+        fila["local_path"] = absoluta
+        fila["file_url"] = "file://" + pathname2url(absoluta)
+    return {
+        "documents": rows,
+        "root": str(config.DOCS_PATH),
+        "link_mode": config.DOCS_LINK_MODE,
+    }
 
 
 @app.get("/documents/{document_id}")

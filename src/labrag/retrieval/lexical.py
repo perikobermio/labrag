@@ -32,6 +32,7 @@ import logging
 import re
 from pathlib import Path
 from urllib.parse import quote
+from urllib.request import pathname2url
 
 import psycopg
 
@@ -229,6 +230,11 @@ class LexicalRetriever:
         return [self._hit(r, "trigram") for r in rows]
 
     @staticmethod
+    def _file_url(source_path: str) -> str:
+        """file:// con la ruta escapada. Los espacios son lo habitual aqui."""
+        return "file://" + pathname2url(str(Path(source_path)))
+
+    @staticmethod
     def _source_url(source_path: str) -> str | None:
         """URL publica del original, si DOCS_BASE_URL esta configurado."""
         if not config.DOCS_BASE_URL:
@@ -256,4 +262,6 @@ class LexicalRetriever:
             score=float(row["score"]),
             matched_by=matched_by,
             source_url=cls._source_url(row["source_path"]),
+            local_path=row["source_path"],
+            file_url=cls._file_url(row["source_path"]),
         )

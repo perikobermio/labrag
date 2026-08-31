@@ -42,6 +42,16 @@ DOCS_PATH = _path(_env("DOCS_PATH", "data/raw"))
 # DOCS_PATH, sin barra final.
 DOCS_BASE_URL = _env("DOCS_BASE_URL", "").rstrip("/") or None
 
+# Como se enlaza un documento desde la interfaz:
+#   file -> su ruta natural en disco (file://). Es la ruta de verdad, y se
+#           puede copiar, pero OJO: los navegadores BLOQUEAN abrir file:// desde
+#           una pagina http ("Not allowed to load local resource"), asi que
+#           pulsar no abre nada; la interfaz copia la ruta al portapapeles.
+#   api  -> se sirve el fichero por /documents/{id}/original. Menos "natural",
+#           pero se abre de un clic y funciona desde otra maquina.
+# Si DOCS_BASE_URL esta definido, manda sobre las dos: es una URL de verdad.
+DOCS_LINK_MODE = _env("DOCS_LINK_MODE", "file").strip().lower()
+
 # Tamano maximo por fichero subido.
 MAX_UPLOAD_MB = int(_env("MAX_UPLOAD_MB", "50"))
 

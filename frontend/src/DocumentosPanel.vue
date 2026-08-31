@@ -21,6 +21,25 @@ let sonda = null
 
 const aceptadas = computed(() => props.salud?.accepted?.join(', ') || '')
 const pendientes = computed(() => props.salud?.embeddings?.pending || 0)
+const modoFichero = computed(() => props.salud?.link_mode === 'file')
+// Ruta que se está mostrando para copiar: {id, ruta, copiada}.
+const rutaMostrada = ref(null)
+
+/**
+ * Los navegadores no abren file:// desde http, así que se MUESTRA la ruta
+ * (seleccionable) y se intenta además el portapapeles. Mostrarla siempre, y no
+ * solo si el portapapeles falla: un clic sin efecto visible es peor que nada.
+ */
+async function mostrarRuta(doc) {
+  const ruta = doc.local_path || doc.file_url
+  rutaMostrada.value = { id: doc.id, ruta, copiada: false }
+  try {
+    await navigator.clipboard.writeText(ruta)
+    if (rutaMostrada.value?.id === doc.id) rutaMostrada.value.copiada = true
+  } catch {
+    // se queda visible para copiarla a mano
+  }
+}
 const limite = computed(() => props.salud?.max_upload_mb ?? '?')
 
 async function cargar() {
@@ -302,9 +321,25 @@ const ETIQUETAS = {
         </template>
         <template v-else>
           <span class="fichero">
-            <a :href="`documents/${fila.doc.id}/original`" target="_blank">
+            <a
+              :href="modoFichero ? fila.doc.file_url : `documents/${fila.doc.id}/original`"
+              :title="fila.doc.local_path || ''"
+              target="_blank"
+              @click="modoFichero && ($event.preventDefault(), mostrarRuta(fila.doc))"
+            >
               {{ fila.doc.nombre }}
             </a>
+            <span v-if="rutaMostrada?.id === fila.doc.id" class="copiada">{{
+              rutaMostrada.copiada ? 'ruta copiada' : 'copia la ruta:'
+            }}</span>
+            <a
+              v-if="modoFichero"
+              class="via-app"
+              :href="`documents/${fila.doc.id}/original`"
+              target="_blank"
+              title="Abrir en el navegador, servido por la aplicación"
+              >abrir</a
+            >
             <span v-if="fila.doc.superseded" class="sustituido">sustituido</span>
             <span v-if="fila.doc.ocr" class="etiqueta" title="Texto obtenido por OCR">OCR</span>
             <span class="meta">
@@ -313,6 +348,13 @@ const ETIQUETAS = {
               <template v-if="fila.doc.doc_type"> · {{ fila.doc.doc_type }}</template>
             </span>
             <button class="quitar" @click="quitar(fila.doc)">quitar</button>
+            <input
+              v-if="rutaMostrada?.id === fila.doc.id"
+              class="ruta"
+              readonly
+              :value="rutaMostrada.ruta"
+              @focus="$event.target.select()"
+            />
           </span>
         </template>
       </li>
@@ -529,6 +571,24 @@ h2 {
 }
 .fichero a:hover {
   text-decoration: underline;
+}
+.copiada {
+  color: var(--acento);
+  font-size: 11.5px;
+}
+.ruta {
+  flex-basis: 100%;
+  margin: 3px 0;
+  padding: 4px 6px;
+  border: 1px solid var(--acento);
+  border-radius: 5px;
+  background: var(--fondo);
+  color: inherit;
+  font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.via-app {
+  font-size: 11.5px;
+  color: var(--suave) !important;
 }
 .etiqueta {
   font-size: 10.5px;

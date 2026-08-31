@@ -136,3 +136,26 @@ def test_una_sola_palabra_no_dispara_la_pasada_or(corpus):
         "include_superseded": False, "start_sel": "**", "stop_sel": "**",
     }
     assert corpus._tsquery_or(params) == []
+
+
+def test_los_hits_traen_la_ruta_natural(corpus):
+    """La interfaz enlaza el documento por su ruta en disco."""
+    hit = corpus.search("cambio de turno")[0]
+    assert hit.local_path.endswith(".pdf")
+    assert hit.file_url.startswith("file:///")
+    assert " " not in hit.file_url, "los espacios van escapados"
+
+
+def test_la_ruta_natural_escapa_los_espacios(db_conn, tmp_path):
+    """La carpeta real es "EITB pdf/labrag": con espacios."""
+    from labrag.ingest import pipeline
+    from make_pdf import make_pdf
+
+    carpeta = tmp_path / "con espacios"
+    carpeta.mkdir()
+    pdf = make_pdf(carpeta / "documento final.pdf", ["Articulo 7. Teletrabajo."])
+    pipeline.ingest_file(db_conn, pdf, None, force=False)
+
+    hit = LexicalRetriever(db_conn).search("teletrabajo")[0]
+    assert "%20" in hit.file_url
+    assert hit.local_path == str(pdf), "la ruta local va sin escapar, tal cual"

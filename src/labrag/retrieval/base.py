@@ -24,9 +24,12 @@ class Hit:
     snippet: str
     score: float
     matched_by: str  # "tsquery" | "trigram" | "vector" ...
-    # Solo si DOCS_BASE_URL esta configurado: URL publica del original. Si es
-    # None, el frontend usa /documents/{id}/original de esta misma API.
+    # Solo si DOCS_BASE_URL esta configurado: URL publica del original.
     source_url: str | None = None
+    # Ruta natural en disco y su file:// equivalente. La interfaz las muestra
+    # como enlace: son la ruta de verdad del documento.
+    local_path: str | None = None
+    file_url: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
