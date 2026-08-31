@@ -147,3 +147,23 @@ def test_frontend_servido_en_la_raiz(client):
     # y la API sigue respondiendo bajo el mismo prefijo
     assert client.get("/health").json()["status"] == "ok"
     assert client.get("/search", params={"q": "turno"}).json()["retriever"]
+
+
+def test_los_documentos_traen_su_ruta_relativa(client, tmp_path, monkeypatch):
+    """La interfaz los muestra en árbol: necesita la ruta dentro de DOCS_PATH."""
+    from labrag import config
+
+    monkeypatch.setattr(config, "DOCS_PATH", tmp_path)
+    body = client.get("/documents").json()
+    assert body["root"] == str(tmp_path)
+    doc = body["documents"][0]
+    assert "path" in doc
+    assert "source_path" not in doc, "la ruta absoluta no sale a la interfaz"
+
+
+def test_un_documento_de_fuera_de_docs_path_no_rompe(client, monkeypatch, tmp_path):
+    from labrag import config
+
+    monkeypatch.setattr(config, "DOCS_PATH", tmp_path / "otra")
+    doc = client.get("/documents").json()["documents"][0]
+    assert "/" not in doc["path"], "fuera de DOCS_PATH: solo el nombre"

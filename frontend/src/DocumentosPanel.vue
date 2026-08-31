@@ -5,6 +5,10 @@ const props = defineProps({ salud: Object })
 const emit = defineEmits(['cambio'])
 
 const documentos = ref([])
+const raiz = ref('')
+// Carpetas plegadas. Por defecto todas abiertas: al abrir el panel se ve lo
+// mismo que en la lista plana de antes, y quien quiera pliega.
+const plegadas = ref(new Set())
 const ficheros = ref([])
 const tipo = ref('')
 const subiendo = ref(false)
@@ -21,10 +25,73 @@ const limite = computed(() => props.salud?.max_upload_mb ?? '?')
 
 async function cargar() {
   try {
-    documentos.value = (await (await fetch('documents')).json()).documents
+    const datos = await (await fetch('documents')).json()
+    documentos.value = datos.documents
+    raiz.value = datos.root || ''
   } catch (e) {
     error.value = 'no se pudo leer la lista de documentos'
   }
+}
+
+/**
+ * Convierte las rutas relativas en filas de árbol ya ordenadas y aplanadas:
+ * carpetas primero, alfabético, y con su profundidad. Se aplana a propósito en
+ * lugar de usar un componente recursivo — el pintado queda en un v-for simple
+ * y el estado de plegado vive en un único Set.
+ */
+const filas = computed(() => {
+  const arbol = { carpetas: new Map(), ficheros: [] }
+
+  for (const doc of documentos.value) {
+    const partes = (doc.path || doc.title).split('/')
+    const nombre = partes.pop()
+    let nodo = arbol
+    for (const parte of partes) {
+      if (!nodo.carpetas.has(parte)) {
+        nodo.carpetas.set(parte, { carpetas: new Map(), ficheros: [] })
+      }
+      nodo = nodo.carpetas.get(parte)
+    }
+    nodo.ficheros.push({ ...doc, nombre })
+  }
+
+  const salida = []
+  const recorrer = (nodo, prefijo, profundidad) => {
+    const nombres = [...nodo.carpetas.keys()].sort((a, b) => a.localeCompare(b))
+    for (const nombre of nombres) {
+      const hijo = nodo.carpetas.get(nombre)
+      const ruta = prefijo ? `${prefijo}/${nombre}` : nombre
+      const dentro = contar(hijo)
+      salida.push({
+        tipo: 'carpeta', nombre, ruta, profundidad,
+        docs: dentro.docs, fragmentos: dentro.fragmentos,
+        plegada: plegadas.value.has(ruta),
+      })
+      if (!plegadas.value.has(ruta)) recorrer(hijo, ruta, profundidad + 1)
+    }
+    for (const doc of [...nodo.ficheros].sort((a, b) => a.nombre.localeCompare(b.nombre))) {
+      salida.push({ tipo: 'fichero', profundidad, doc })
+    }
+  }
+  recorrer(arbol, '', 0)
+  return salida
+})
+
+function contar(nodo) {
+  let docs = nodo.ficheros.length
+  let fragmentos = nodo.ficheros.reduce((n, d) => n + (d.chunks || 0), 0)
+  for (const hijo of nodo.carpetas.values()) {
+    const dentro = contar(hijo)
+    docs += dentro.docs
+    fragmentos += dentro.fragmentos
+  }
+  return { docs, fragmentos }
+}
+
+function alternarCarpeta(ruta) {
+  const nuevas = new Set(plegadas.value)
+  nuevas.has(ruta) ? nuevas.delete(ruta) : nuevas.add(ruta)
+  plegadas.value = nuevas  // se reemplaza el Set: Vue no ve mutaciones dentro
 }
 cargar()
 
@@ -213,24 +280,43 @@ const ETIQUETAS = {
     </ul>
 
     <h2>Documentos consultables</h2>
+    <p v-if="raiz" class="ayuda raiz">{{ raiz }}</p>
     <p v-if="!documentos.length" class="ayuda">
       Todavía no hay nada indexado.
     </p>
-    <table v-else>
-      <tbody>
-        <tr v-for="doc in documentos" :key="doc.id">
-          <td>
-            <a :href="`documents/${doc.id}/original`" target="_blank">{{ doc.title }}</a>
-            <span v-if="doc.superseded" class="sustituido">sustituido</span>
-          </td>
-          <td class="meta">{{ doc.doc_type || '—' }}</td>
-          <td class="meta">
-            {{ doc.chunks }} {{ doc.chunks === 1 ? 'fragmento' : 'fragmentos' }}
-          </td>
-          <td><button class="quitar" @click="quitar(doc)">quitar</button></td>
-        </tr>
-      </tbody>
-    </table>
+    <ul v-else class="arbol">
+      <li
+        v-for="fila in filas"
+        :key="fila.tipo === 'carpeta' ? `d:${fila.ruta}` : `f:${fila.doc.id}`"
+        :style="{ paddingLeft: `${fila.profundidad * 16}px` }"
+      >
+        <template v-if="fila.tipo === 'carpeta'">
+          <button class="carpeta" @click="alternarCarpeta(fila.ruta)">
+            <span class="flecha">{{ fila.plegada ? '▸' : '▾' }}</span>
+            {{ fila.nombre }}
+            <span class="meta">
+              {{ fila.docs }} {{ fila.docs === 1 ? 'documento' : 'documentos' }} ·
+              {{ fila.fragmentos }} fragmentos
+            </span>
+          </button>
+        </template>
+        <template v-else>
+          <span class="fichero">
+            <a :href="`documents/${fila.doc.id}/original`" target="_blank">
+              {{ fila.doc.nombre }}
+            </a>
+            <span v-if="fila.doc.superseded" class="sustituido">sustituido</span>
+            <span v-if="fila.doc.ocr" class="etiqueta" title="Texto obtenido por OCR">OCR</span>
+            <span class="meta">
+              {{ fila.doc.chunks }}
+              {{ fila.doc.chunks === 1 ? 'fragmento' : 'fragmentos' }}
+              <template v-if="fila.doc.doc_type"> · {{ fila.doc.doc_type }}</template>
+            </span>
+            <button class="quitar" @click="quitar(fila.doc)">quitar</button>
+          </span>
+        </template>
+      </li>
+    </ul>
   </section>
 </template>
 
@@ -397,28 +483,63 @@ h2 {
   letter-spacing: 0.04em;
 }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
+.raiz {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  margin-bottom: 6px;
+}
+.arbol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   font-size: 13.5px;
+  max-height: 320px;
+  overflow-y: auto;
 }
-td {
-  padding: 6px 0;
+.arbol li {
+  padding: 3px 0;
   border-top: 1px solid var(--borde);
-  vertical-align: baseline;
 }
-td a {
-  color: var(--acento);
-  text-decoration: none;
+.arbol li:first-child {
+  border-top: 0;
+}
+.carpeta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
   font-weight: 600;
 }
-td a:hover {
+.carpeta:hover {
+  color: var(--acento);
+}
+.fichero {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fichero a {
+  color: var(--acento);
+  text-decoration: none;
+}
+.fichero a:hover {
   text-decoration: underline;
+}
+.etiqueta {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--acento-flojo);
+  color: var(--acento);
 }
 .meta {
   color: var(--suave);
   white-space: nowrap;
-  padding-left: 12px;
 }
 .sustituido {
   margin-left: 8px;
@@ -432,6 +553,9 @@ td a:hover {
   font-size: 12px;
   cursor: pointer;
   text-decoration: underline;
-  padding: 0 0 0 12px;
+  padding: 0;
+}
+.quitar:hover {
+  color: #a4322a;
 }
 </style>

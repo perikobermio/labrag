@@ -518,18 +518,34 @@ def _sse(
     )
 
 
+def _ruta_relativa(source_path: str) -> str:
+    """Ruta del documento dentro de DOCS_PATH, para poder mostrarla en arbol.
+
+    Si el fichero esta fuera de DOCS_PATH (ingerido antes de cambiarla, o desde
+    otro sitio), se devuelve solo el nombre: no tiene sitio en el arbol.
+    """
+    try:
+        return str(Path(source_path).resolve().relative_to(config.DOCS_PATH))
+    except (ValueError, OSError):
+        return Path(source_path).name
+
+
 @app.get("/documents")
 def documents(conn: psycopg.Connection = Depends(get_conn)) -> dict:
     rows = conn.execute(
         """
-        SELECT d.id, d.title, d.doc_type, d.page_count, d.ingested_at,
+        SELECT d.id, d.title, d.doc_type, d.page_count, d.source_path,
+               d.ingested_at,
                (d.meta ? 'superseded') AS superseded,
+               (d.meta ? 'ocr') AS ocr,
                (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunks
           FROM documents d
-         ORDER BY d.title
+         ORDER BY d.source_path
         """
     ).fetchall()
-    return {"documents": rows}
+    for fila in rows:
+        fila["path"] = _ruta_relativa(fila.pop("source_path"))
+    return {"documents": rows, "root": str(config.DOCS_PATH)}
 
 
 @app.get("/documents/{document_id}")
