@@ -111,3 +111,27 @@ def test_el_estado_no_devuelve_una_linea_por_fichero_ya_indexado(client):
     client.post("/scan")
     client.post("/scan")
     assert client.get("/scan").json()["results"] == []
+
+
+def test_el_escaneo_no_sale_de_docs_path(client, docs):
+    """No se toca nada de fuera de la carpeta configurada.
+
+    Se añade como test tras una confusión mía: encontré un PDF corrupto con un
+    script que recorría la carpeta PADRE y lo conté como si el escaneo lo
+    hubiera visto. El escaneo nunca salió de DOCS_PATH; el test lo fija.
+    """
+    fuera = docs.parent / "de-fuera.md"
+    fuera.write_text("Articulo 1. Esto no debe indexarse nunca.", encoding="utf-8")
+    hermana = docs.parent / "otra-carpeta"
+    hermana.mkdir()
+    (hermana / "tampoco.md").write_text("Articulo 2. Ni esto.", encoding="utf-8")
+
+    client.post("/scan")
+    estado = client.get("/scan").json()
+    assert estado["total"] == 3, "solo los 3 soportados de dentro de DOCS_PATH"
+
+    rutas = [
+        d["title"] for d in client.get("/documents").json()["documents"]
+    ]
+    assert "de-fuera" not in rutas
+    assert "tampoco" not in rutas
