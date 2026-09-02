@@ -4,6 +4,7 @@ __pycache__/
 .env
 data/raw/*
 !data/raw/.gitkeep
+data/backups/
 .pytest_cache/
 frontend/node_modules/
 src/labrag/static/
