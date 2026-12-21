@@ -96,7 +96,7 @@ def test_stream_trocea_y_registra_consumo(ollama_falso, monkeypatch):
     assert RECIBIDO["keep_alive"] == config.OLLAMA_KEEP_ALIVE
     assert RECIBIDO["think"] is False, "razonar en CPU aqui no aporta"
     assert RECIBIDO["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
-    assert "[1] convenio · Articulo 34 · p. 1" in RECIBIDO["messages"][1]["content"]
+    assert "[1] convenio · Articulo 34 · 1. or." in RECIBIDO["messages"][1]["content"]
     assert "Pregunta: ¿cuánto preaviso?" in RECIBIDO["messages"][1]["content"]
 
 

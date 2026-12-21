@@ -1,26 +1,42 @@
-/* Sobrio a proposito: una columna, tipografia del sistema, sin librerias. */
+/*
+ * «Expediente anotado»: papel gris azulado, tinta azul marino, bolígrafo azul
+ * para lo pinchable y rotulador fosforito para lo que coincide con la
+ * pregunta. Literata para leer (respuestas y extractos), Atkinson Hyperlegible
+ * para la interfaz.
+ */
 :root {
-  --fondo: #f7f7f6;
-  --panel: #ffffff;
-  --texto: #1c1c1a;
-  --suave: #6b6b66;
-  --borde: #e2e1dd;
-  --acento: #2f5d50;
-  --acento-flojo: #eaf1ee;
-  --aviso: #8a5a00;
-  --radio: 10px;
+  --papel: #edf0f3;
+  --hoja: #fafbfc;
+  --tinta: #18203a;
+  --gris: #586176;
+  --linea: #d3d8e0;
+  --acento: #1f3fa6;
+  --acento-flojo: #dfe5f6;
+  --sobre-acento: #ffffff;
+  --marcador: #f6e47a;
+  --aviso: #8a5600;
+  --peligro: #a8322a;
+  --exito: #2f8a55;
+
+  --lectura: 'Literata Variable', Georgia, serif;
+  --interfaz: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --codigo: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --fondo: #16171a;
-    --panel: #1e2024;
-    --texto: #e9e9e6;
-    --suave: #9a9a95;
-    --borde: #2e3136;
-    --acento: #7fbfa9;
-    --acento-flojo: #1f2a27;
-    --aviso: #d9a441;
+    --papel: #11151e;
+    --hoja: #181d28;
+    --tinta: #dce1ea;
+    --gris: #949db0;
+    --linea: #2a3141;
+    --acento: #93a9ff;
+    --acento-flojo: #1e2742;
+    --sobre-acento: #10162a;
+    --marcador: #5c5118;
+    --aviso: #e0aa4c;
+    --peligro: #f08a80;
+    --exito: #6cc38f;
   }
 }
 
@@ -28,17 +44,35 @@
 
 body {
   margin: 0;
-  background: var(--fondo);
-  color: var(--texto);
-  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--papel);
+  color: var(--tinta);
+  font: 16px/1.5 var(--interfaz);
+  -webkit-font-smoothing: antialiased;
 }
 
 button, input { font: inherit; color: inherit; }
 
-mark, strong.match {
-  background: var(--acento-flojo);
-  color: inherit;
-  font-weight: 600;
+:focus-visible {
+  outline: 2px solid var(--acento);
+  outline-offset: 2px;
   border-radius: 3px;
-  padding: 0 1px;
+}
+
+/* Trazo de rotulador: no ocupa toda la altura de la línea, como uno de verdad. */
+mark, strong.match {
+  background: linear-gradient(
+    transparent 12%, var(--marcador) 12%, var(--marcador) 90%, transparent 90%
+  );
+  color: inherit;
+  font-weight: inherit;
+  padding: 0 2px;
+  margin: 0 -1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

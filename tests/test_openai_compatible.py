@@ -112,7 +112,7 @@ def test_stream_y_consumo(gen):
     assert RECIBIDO["stream_options"] == {"include_usage": True}
     assert RECIBIDO["temperature"] == 0.1
     assert RECIBIDO["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
-    assert "[1] convenio · Articulo 34 · p. 1" in RECIBIDO["messages"][1]["content"]
+    assert "[1] convenio · Articulo 34 · 1. or." in RECIBIDO["messages"][1]["content"]
     assert CABECERAS["authorization"] == "Bearer clave-de-prueba"
 
 
@@ -155,7 +155,7 @@ def test_sin_clave_no_se_construye(monkeypatch, servidor):
         )
 
 
-@pytest.mark.parametrize("proveedor", ["groq", "openrouter", "cerebras", "gemini", "mistral"])
+@pytest.mark.parametrize("proveedor", ["groq", "openrouter", "cerebras", "gemini", "mistral", "opencode"])
 def test_todos_los_presets_traen_url_y_modelo(proveedor):
     preset = config.OPENAI_COMPATIBLE[proveedor]
     assert preset["base_url"].startswith("https://")
@@ -256,3 +256,30 @@ def test_a_los_demas_no_se_les_manda_ese_campo(servidor):
         )
         list(g.stream("q", HITS))
         assert "reasoning" not in RECIBIDO, proveedor
+
+
+def test_opencode_manda_sesion_estable_por_conversacion():
+    """OpenCode Go da MissingSessionID sin x-opencode-session."""
+    from labrag.generation.base import Turno
+
+    gen = OpenAICompatibleGenerator(
+        model="x", base_url="http://127.0.0.1:1", api_key="k", provider="opencode"
+    )
+    primera = gen._sesion("¿cuántos días de vacaciones?", [])
+    segunda = gen._sesion(
+        "¿y si entro a mitad de año?", [Turno("¿cuántos días de vacaciones?", "22")]
+    )
+    assert primera == segunda, "toda la conversacion debe ir en la misma sesion"
+    assert gen._sesion("otra pregunta", []) != primera
+
+    cabeceras = gen._headers(primera)
+    assert cabeceras["x-opencode-session"] == primera
+    assert cabeceras["User-Agent"].startswith("labrag")
+
+
+def test_otros_proveedores_no_reciben_cabeceras_de_opencode():
+    gen = OpenAICompatibleGenerator(
+        model="x", base_url="http://127.0.0.1:1", api_key="k", provider="groq"
+    )
+    cabeceras = gen._headers("labrag-abc")
+    assert "x-opencode-session" not in cabeceras

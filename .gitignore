@@ -17,3 +17,6 @@ tests/test_lang.py
 tests/test_followup.py
 tests/test_vector.py
 git.txt
+
+# Certificado raiz corporativo para el build (no se publica)
+docker/corp-ca.crt

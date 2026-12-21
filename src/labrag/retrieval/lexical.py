@@ -232,13 +232,15 @@ class LexicalRetriever:
     @staticmethod
     def _file_url(source_path: str) -> str:
         """file:// con la ruta escapada. Los espacios son lo habitual aqui."""
-        return "file://" + pathname2url(str(Path(source_path)))
+        return "file://" + pathname2url(config.ruta_visible(source_path))
 
     @staticmethod
     def _source_url(source_path: str) -> str | None:
         """URL publica del original, si DOCS_BASE_URL esta configurado."""
         if not config.DOCS_BASE_URL:
             return None
+        if not Path(source_path).is_absolute():
+            return f"{config.DOCS_BASE_URL}/{quote(source_path)}"
         try:
             relativa = Path(source_path).resolve().relative_to(config.DOCS_PATH)
         except ValueError:
@@ -262,6 +264,6 @@ class LexicalRetriever:
             score=float(row["score"]),
             matched_by=matched_by,
             source_url=cls._source_url(row["source_path"]),
-            local_path=row["source_path"],
+            local_path=config.ruta_visible(row["source_path"]),
             file_url=cls._file_url(row["source_path"]),
         )

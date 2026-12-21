@@ -36,6 +36,43 @@ def _path(value: str) -> Path:
 
 DOCS_PATH = _path(_env("DOCS_PATH", "data/raw"))
 
+# La MISMA carpeta vista desde fuera del contenedor. Con Compose, DOCS_PATH vale
+# /app/docs, que no le dice nada a quien usa la web: esta es la que se muestra.
+# Solo informativa; sin contenedor coincide con DOCS_PATH.
+def docs_path_display() -> str:
+    """Funcion y no constante: sigue a DOCS_PATH si se cambia en caliente."""
+    if Path("/.dockerenv").exists() and (host := _env("DOCS_HOST_PATH", "")):
+        return host
+    return str(DOCS_PATH)
+
+
+# --- rutas de los documentos ------------------------------------------------
+# En la base de datos se guarda la ruta RELATIVA a DOCS_PATH (Aktak/x.pdf), no
+# la absoluta. La misma carpeta se ve como /app/docs desde el contenedor y como
+# /home/... desde el host: con rutas absolutas, indexar desde la terminal y
+# desde la web se "reubicaban" mutuamente todos los documentos en cada escaneo.
+# Un fichero fuera de DOCS_PATH (ingerido a mano desde otro sitio) se guarda
+# con su ruta absoluta, como antes; y las filas antiguas absolutas siguen
+# funcionando.
+def ruta_guardada(path: Path) -> str:
+    """Lo que se guarda en documents.source_path."""
+    try:
+        return Path(path).resolve().relative_to(DOCS_PATH.resolve()).as_posix()
+    except (ValueError, OSError):
+        return str(path)
+
+
+def ruta_real(guardada: str) -> Path:
+    """Donde esta el fichero para ESTE proceso (host o contenedor)."""
+    p = Path(guardada)
+    return p if p.is_absolute() else DOCS_PATH / p
+
+
+def ruta_visible(guardada: str) -> str:
+    """La ruta que reconoce una persona: la del host, tambien en Docker."""
+    p = Path(guardada)
+    return str(p if p.is_absolute() else Path(docs_path_display()) / p)
+
 # Opcional: si los originales se publican en otra URL (una intranet, un
 # recurso compartido del NAS), las citas apuntaran ahi en lugar de al endpoint
 # /documents/{id}/original de esta API. Se espera la raiz que corresponde a
@@ -53,7 +90,7 @@ DOCS_BASE_URL = _env("DOCS_BASE_URL", "").rstrip("/") or None
 DOCS_LINK_MODE = _env("DOCS_LINK_MODE", "file").strip().lower()
 
 # Tamano maximo por fichero subido.
-MAX_UPLOAD_MB = int(_env("MAX_UPLOAD_MB", "50"))
+MAX_UPLOAD_MB = int(_env("MAX_UPLOAD_MB", "100"))
 
 # Recuperador por defecto: lexical | vector | hybrid. Con ?retriever= se puede
 # forzar otro por consulta, que es como se comparan sobre las mismas preguntas.
@@ -153,6 +190,17 @@ OPENAI_COMPATIBLE = {
         # disciplina de los modelos pequenios, medido aqui tambien.
         "model": "mistral-medium-latest",
         "key_env": "MISTRAL_API_KEY",
+    },
+    "opencode": {
+        # OpenCode Go (suscripcion). La URL es /inference/go, no /zen/v1: esa es
+        # la de pago por uso, que cobra del saldo y no de la suscripcion. Go
+        # exige ademas una sesion estable por conversacion (x-opencode-session)
+        # y un user-agent propio: ver OpenAICompatibleGenerator._headers.
+        "base_url": "https://opencode.ai/inference/go/v1",
+        # Rapido (~2 s) y bueno en castellano. El catalogo de Go cambia:
+        # `make llm-check` lista los que admite tu clave.
+        "model": "deepseek-v4.1-flash",
+        "key_env": "OPENCODE_API_KEY",
     },
     # Cualquier otro: se configura LLM_BASE_URL y LLM_API_KEY a mano.
     "openai_compatible": {"base_url": "", "model": "", "key_env": "LLM_API_KEY"},

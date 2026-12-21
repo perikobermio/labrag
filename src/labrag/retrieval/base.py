@@ -42,9 +42,10 @@ class Hit:
             partes.append(self.heading_path)
         if self.paginated and self.page_from:
             partes.append(
-                f"p. {self.page_from}"
+                # Euskarazko laburdura: "12. or." / "12-14. or."
+                f"{self.page_from}. or."
                 if self.page_from == self.page_to
-                else f"p. {self.page_from}-{self.page_to}"
+                else f"{self.page_from}-{self.page_to}. or."
             )
         return " · ".join(partes)
 

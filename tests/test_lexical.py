@@ -118,7 +118,7 @@ def test_cita_legible(corpus):
     hit = corpus.search("cambio de turno")[0]
     assert hit.citation.startswith("convenio")
     assert "Articulo 34" in hit.citation
-    assert "p. 1" in hit.citation
+    assert "1. or." in hit.citation
 
 
 def test_pregunta_en_lenguaje_natural_encuentra_el_articulo(corpus):

@@ -46,7 +46,11 @@ function restaurar() {
     turnos.value = guardados.map((t) => ({
       ...t,
       generando: false,
-      abierto: t.abierto || {},
+      abierto: {},
+      // Al restaurar, los fragmentos vuelven ocultos: con respuesta redactada
+      // son el respaldo, no el contenido. Sin respuesta (modo búsqueda) los
+      // fragmentos SON la respuesta y se siguen viendo.
+      verFragmentos: !t.answer,
       id: siguienteId(),
     }))
   } catch {
@@ -126,7 +130,7 @@ async function preguntar() {
 /** Modo búsqueda: sin LLM, solo fragmentos. */
 async function buscarSinLlm(params) {
   const res = await fetch(`search?${params}`)
-  if (!res.ok) throw new Error(`la búsqueda devolvió ${res.status}`)
+  if (!res.ok) throw new Error(`bilaketak ${res.status} itzuli du`)
   const datos = await res.json()
   // Sin LLM los fragmentos SON la respuesta: aquí se muestran.
   turnos.value.push({
@@ -182,7 +186,7 @@ async function preguntarConLlm(params, contexto) {
   })
   if (!res.ok) {
     const detalle = await res.json().catch(() => ({}))
-    throw new Error(detalle.detail || `la consulta devolvió ${res.status}`)
+    throw new Error(detalle.detail || `kontsultak ${res.status} itzuli du`)
   }
 
   turnos.value.push({
@@ -287,6 +291,8 @@ async function irACita(turno, n) {
   setTimeout(() => destino.classList.remove('destacado'), 1600)
 }
 
+const formato = new Intl.NumberFormat('de-DE')
+
 let contador = 0
 const siguienteId = () => ++contador
 
@@ -358,14 +364,14 @@ function limpiar() {
   <div class="marco">
     <header>
       <div class="titulo">
-        <h1>Consulta documental</h1>
+        <h1>Dokumentu-kontsulta</h1>
         <nav>
           <!-- Iconos con title y aria-label: un icono solo no dice qué hace. -->
           <button
             v-if="turnos.length"
             class="icono"
-            title="Limpiar la conversación"
-            aria-label="Limpiar la conversación"
+            title="Elkarrizketa garbitu"
+            aria-label="Elkarrizketa garbitu"
             @click="limpiar"
           >
             <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -375,486 +381,615 @@ function limpiar() {
             </svg>
           </button>
           <button
-            class="icono"
+            class="documentos"
             :class="{ activo: panelAbierto }"
-            :title="panelAbierto ? 'Ocultar documentos' : 'Documentos'"
-            :aria-label="panelAbierto ? 'Ocultar documentos' : 'Documentos'"
             :aria-pressed="panelAbierto"
             @click="panelAbierto = !panelAbierto"
           >
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path d="M2.5 5.5a1 1 0 0 1 1-1h3.2l1.5 2h7.3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1z" />
             </svg>
+            {{ panelAbierto ? 'Dokumentuak ezkutatu' : 'Dokumentuak' }}
           </button>
         </nav>
       </div>
       <p class="estado" v-if="salud">
         <template v-if="salud.status === 'ok'">
-          {{ salud.documents }} documentos · {{ salud.chunks }} fragmentos ·
-          <template v-if="conVectores">búsqueda semántica</template>
-          <template v-else>búsqueda textual</template>
-          <template v-if="conLlm"> · respuestas con {{ salud.llm.model }}</template>
+          Dokumentuak: {{ formato.format(salud.documents) }} ·
+          zatiak: {{ formato.format(salud.chunks) }}.
+          <template v-if="conVectores">Esanahiaren arabera bilatzen du</template>
+          <template v-else>Hitzen arabera bilatzen du</template><template v-if="conLlm">
+            eta {{ salud.llm.model }} ereduarekin idazten du</template>.
         </template>
-        <template v-else>sin conexión con el servidor</template>
+        <template v-else>
+          <span class="sin-conexion">Ez dago zerbitzariarekin konexiorik.</span>
+        </template>
       </p>
     </header>
 
     <DocumentosPanel v-if="panelAbierto" :salud="salud" @cambio="refrescarSalud" />
 
-    <div class="hilo" ref="hilo">
-      <p class="vacio" v-if="!turnos.length">
-        <template v-if="conLlm">
-          Pregunta en lenguaje natural. La respuesta se redacta únicamente con
-          los fragmentos encontrados, y cada afirmación va citada: pincha la
-          cita para ir al documento original.
-        </template>
-        <template v-else>
-          Pregunta en lenguaje natural. De momento la búsqueda es textual: se
-          localizan los fragmentos que contienen tus palabras, todavía sin
-          respuesta redactada.
-        </template>
-      </p>
+    <main class="hilo" ref="hilo">
+      <div class="vacio" v-if="!turnos.length">
+        <p class="invitacion">Zer jakin nahi duzu dokumentazioari buruz?</p>
+        <p v-if="conLlm" class="explicacion">
+          Galdetu zure hitzekin, euskaraz edo gaztelaniaz. Erantzuna dokumentuek
+          diotenarekin bakarrik idazten da, eta baieztapen bakoitzak bere aipua du:
+          sakatu paragrafo zehatza ikusteko eta jatorrizkoa irekitzeko.
+        </p>
+        <p v-else class="explicacion">
+          Galdetu zure hitzekin. Oraingoz bilaketa testuala da: zure hitzak dituzten
+          zatiak ikusiko dituzu, bakoitza bere dokumentu eta orrialdearekin.
+        </p>
+      </div>
 
       <template v-for="(turno, i) in turnos" :key="i">
-        <p v-if="turno.rol === 'usuario'" class="usuario">{{ turno.texto }}</p>
+        <h2 v-if="turno.rol === 'usuario'" class="pregunta">{{ turno.texto }}</h2>
 
         <p v-else-if="turno.rol === 'error'" class="error">{{ turno.texto }}</p>
 
-        <div v-else class="respuesta">
-          <p v-if="turno.answer" class="redactada">
-            <template v-for="(pieza, j) in piezas(turno.answer)" :key="j">
-              <strong v-if="pieza.tipo === 'negrita'">{{ pieza.texto }}</strong>
+        <section v-else class="respuesta">
+          <div class="cuerpo">
+            <p v-if="turno.answer" class="redactada">
+              <template v-for="(pieza, j) in piezas(turno.answer)" :key="j">
+                <strong v-if="pieza.tipo === 'negrita'">{{ pieza.texto }}</strong>
+                <button
+                  v-else-if="pieza.tipo === 'cita'"
+                  class="cita-marca"
+                  :title="`${pieza.n}. zatia ikusi`"
+                  :aria-label="`${pieza.n}. zatia ikusi`"
+                  @click="irACita(turno, pieza.n)"
+                >{{ pieza.n }}</button>
+                <template v-else>{{ pieza.texto }}</template>
+              </template>
+              <span v-if="turno.generando" class="cursor" aria-hidden="true"></span>
+            </p>
+            <p v-else-if="turno.generando" class="pensando">Zatiak irakurtzen…</p>
+
+            <p v-if="turno.error" class="error">{{ turno.error }}</p>
+
+            <p v-if="turno.llm?.stop_reason === 'length'" class="alarma">
+              Erantzuna moztu egin da luzera-mugara iristean. Egin galdera
+              zehatzagoa edo igo LLM_MAX_TOKENS.
+            </p>
+
+            <p v-if="turno.invalid_markers?.length" class="alarma">
+              Erantzunak
+              {{ turno.invalid_markers.map((n) => `[${n}]`).join(', ') }} aipatzen du,
+              baina ez dator bat berreskuratutako inongo zatirekin. Egiaztatu
+              jatorrizkoa ontzat eman aurretik.
+            </p>
+          </div>
+
+          <div class="pie">
+            <p v-if="!turno.chunks.length && !turno.generando" class="sin-resultados">
+              <template v-if="conVectores">
+                Indexatutako dokumentuek ez dute galdera honekin zerikusirik duen
+                ezer. Saiatu beste modu batera galdetzen, edo egiaztatu
+                Dokumentuak atalean bilatzen duzuna gehituta dagoela.
+              </template>
+              <template v-else>
+                Ez dago hitz horiek dituen zatirik. Erabili dokumentuaren beraren
+                hitzak (adibidez «txanda», eta ez «ordutegia»): bilaketa honek ez
+                ditu oraindik sinonimoak ulertzen.
+              </template>
+            </p>
+
+            <template v-else-if="turno.chunks.length">
+              <p v-if="turno.search_query" class="contexto">
+                Jarraipen-galdera: «{{ turno.search_query }}» bilatu da,
+                elkarrizketa kontuan hartuta.
+              </p>
+
+              <p v-if="turno.llm?.model" class="firma">
+                Idazlea: {{ turno.llm.model }}<template v-if="turno.llm.provider">
+                  ({{ turno.llm.provider }})</template><template v-if="turno.cached">,
+                  cachetik berreskuratua</template>.
+                <!-- El relevo solo se anuncia si ha pasado AHORA: en una
+                     respuesta de caché describiría un fallo del pasado, cuando a
+                     esos proveedores no se les ha preguntado. -->
+                <span v-if="turno.llm.fallback_from?.length && !turno.cached" class="relevo">
+                  Erantzun ez dutenak: {{ turno.llm.fallback_from.join(', ') }};
+                  ordezkoak hartu du txanda.
+                </span>
+              </p>
+
               <button
-                v-else-if="pieza.tipo === 'cita'"
-                class="cita-marca"
-                :title="`Ver el fragmento ${pieza.n}`"
-                @click="irACita(turno, pieza.n)"
+                v-if="turno.answer"
+                class="alternable"
+                :aria-expanded="turno.verFragmentos"
+                @click="turno.verFragmentos = !turno.verFragmentos"
               >
-                {{ pieza.texto }}
+                <svg class="flecha" :class="{ girada: turno.verFragmentos }" viewBox="0 0 10 10" aria-hidden="true">
+                  <path d="M3 1.5 6.5 5 3 8.5" />
+                </svg>
+                Kontsultatutako zatiak ({{ turno.chunks.length }})
+                {{ turno.verFragmentos ? 'ezkutatu' : 'ikusi' }}
               </button>
-              <template v-else>{{ pieza.texto }}</template>
-            </template>
-            <span v-if="turno.generando" class="cursor">▍</span>
-          </p>
-
-          <p v-if="turno.error" class="error">{{ turno.error }}</p>
-
-          <p v-if="turno.llm?.stop_reason === 'length'" class="alarma">
-            La respuesta se ha cortado al llegar al límite de longitud. Vuelve a
-            preguntar de forma más concreta, o sube LLM_MAX_TOKENS.
-          </p>
-
-          <p v-if="turno.invalid_markers?.length" class="alarma">
-            Ojo: la respuesta cita
-            {{ turno.invalid_markers.map((n) => `[${n}]`).join(', ') }}, que no
-            corresponde a ningún fragmento recuperado. Comprueba el original
-            antes de darla por buena.
-          </p>
-
-          <p v-if="!turno.chunks.length && !turno.generando" class="sin-resultados">
-            <template v-if="conVectores">
-              No he encontrado nada relacionado con esa pregunta en los
-              documentos indexados.
-            </template>
-            <template v-else>
-              No he encontrado ningún fragmento con esas palabras. Prueba con los
-              términos que usaría el documento (por ejemplo «turno» en lugar de
-              «horario»): esta búsqueda todavía no entiende sinónimos.
-            </template>
-          </p>
-
-          <template v-else-if="turno.chunks.length">
-            <p v-if="turno.search_query" class="contexto">
-              Pregunta de seguimiento: se ha buscado
-              «{{ turno.search_query }}» usando la conversación.
-            </p>
-
-            <p v-if="turno.llm?.model" class="firma">
-              <span class="modelo">{{ turno.llm.model }}</span>
-              <span v-if="turno.llm.provider" class="proveedor">
-                · {{ turno.llm.provider }}</span>
-              <span v-if="turno.cached" class="proveedor"> · de caché</span>
-              <!-- El relevo solo se anuncia si ha pasado AHORA: en una
-                   respuesta de caché describiría un fallo del pasado, cuando a
-                   esos proveedores no se les ha preguntado. -->
-              <span
-                v-if="turno.llm.fallback_from?.length && !turno.cached"
-                class="relevo"
-              >
-                · relevo: {{ turno.llm.fallback_from.join(', ') }}
-                {{ turno.llm.fallback_from.length === 1 ? 'no respondió' : 'no respondieron' }}
-              </span>
-            </p>
-
-            <button
-              class="cabecera alternable"
-              :aria-expanded="turno.verFragmentos"
-              @click="turno.verFragmentos = !turno.verFragmentos"
-            >
-              <span class="flecha">{{ turno.verFragmentos ? '▾' : '▸' }}</span>
-              {{ turno.answer ? 'Basado en' : '' }} {{ turno.chunks.length }}
-              {{ turno.chunks.length === 1 ? 'fragmento' : 'fragmentos' }}
-              <span v-if="!turno.verFragmentos" class="pista">— ver las fuentes</span>
-            </button>
-
-            <article
-              v-for="(chunk, n) in turno.chunks"
-              v-show="turno.verFragmentos"
-              :id="`frag-${turno.id}-${n + 1}`"
-              :key="chunk.chunk_id"
-              class="fragmento"
-            >
-              <span class="numero">[{{ n + 1 }}]</span>
-              <p class="cita">
-                <a
-                  :href="enlaceDocumento(chunk)"
-                  :title="chunk.local_path || ''"
-                  target="_blank"
-                  @click="esRutaLocal(chunk) && ($event.preventDefault(), mostrarRuta(chunk))"
-                  >{{ chunk.citation }}</a
-                >
-                <a
-                  v-if="esRutaLocal(chunk)"
-                  class="via-app"
-                  :href="enlaceViaApp(chunk)"
-                  target="_blank"
-                  title="Abrir en el navegador, servido por la aplicación"
-                  >abrir</a
-                >
-                <span
-                  v-if="rutaMostrada?.id === chunk.chunk_id"
-                  class="copiada"
-                  >{{ rutaMostrada.copiada ? 'ruta copiada' : 'copia la ruta:' }}</span
-                >
-                <span v-if="chunk.matched_by === 'trigram'" class="aproximado"
-                  >coincidencia aproximada</span
-                >
+              <p v-else class="recuento">
+                Aurkitutako zatiak: {{ turno.chunks.length }}
               </p>
 
-              <input
-                v-if="rutaMostrada?.id === chunk.chunk_id"
-                class="ruta"
-                readonly
-                :value="rutaMostrada.ruta"
-                @focus="$event.target.select()"
-              />
+              <ol v-show="turno.verFragmentos" class="fragmentos">
+                <li
+                  v-for="(chunk, n) in turno.chunks"
+                  :id="`frag-${turno.id}-${n + 1}`"
+                  :key="chunk.chunk_id"
+                  class="fragmento"
+                >
+                  <span class="numero" aria-hidden="true">{{ n + 1 }}</span>
+                  <p class="cita">
+                    <a
+                      :href="enlaceDocumento(chunk)"
+                      :title="chunk.local_path || ''"
+                      target="_blank"
+                      @click="esRutaLocal(chunk) && ($event.preventDefault(), mostrarRuta(chunk))"
+                      >{{ chunk.citation }}</a
+                    >
+                    <a
+                      v-if="esRutaLocal(chunk)"
+                      class="via-app"
+                      :href="enlaceViaApp(chunk)"
+                      target="_blank"
+                      title="Nabigatzailean ireki, aplikazioak zerbitzatuta"
+                      >Nabigatzailean ireki</a
+                    >
+                    <span v-if="rutaMostrada?.id === chunk.chunk_id" class="copiada">{{
+                      rutaMostrada.copiada ? 'Bidea kopiatuta' : 'Kopiatu bidea:'
+                    }}</span>
+                    <span v-if="chunk.matched_by === 'trigram'" class="aproximado"
+                      >Gutxi gorabeherako bat-etortzea</span
+                    >
+                  </p>
 
-              <p class="texto">
-                <template v-for="(tramo, j) in tramos(chunk.snippet)" :key="j">
-                  <strong v-if="tramo.resaltado" class="match">{{
-                    tramo.t
-                  }}</strong>
-                  <template v-else>{{ tramo.t }}</template>
-                </template>
-              </p>
+                  <input
+                    v-if="rutaMostrada?.id === chunk.chunk_id"
+                    class="ruta"
+                    readonly
+                    :value="rutaMostrada.ruta"
+                    @focus="$event.target.select()"
+                  />
 
-              <button class="mas" @click="alternar(turno, chunk.chunk_id)">
-                {{ turno.abierto[chunk.chunk_id] ? 'ocultar' : 'ver fragmento completo' }}
-              </button>
-              <pre v-if="turno.abierto[chunk.chunk_id]" class="completo">{{
-                chunk.content
-              }}</pre>
-            </article>
-          </template>
-        </div>
+                  <p class="texto">
+                    <template v-for="(tramo, j) in tramos(chunk.snippet)" :key="j">
+                      <strong v-if="tramo.resaltado" class="match">{{ tramo.t }}</strong>
+                      <template v-else>{{ tramo.t }}</template>
+                    </template>
+                  </p>
+
+                  <button
+                    class="mas"
+                    :aria-expanded="!!turno.abierto[chunk.chunk_id]"
+                    @click="alternar(turno, chunk.chunk_id)"
+                  >
+                    {{ turno.abierto[chunk.chunk_id] ? 'Zati osoa ezkutatu' : 'Zati osoa ikusi' }}
+                  </button>
+                  <pre v-if="turno.abierto[chunk.chunk_id]" class="completo">{{ chunk.content }}</pre>
+                </li>
+              </ol>
+            </template>
+          </div>
+        </section>
       </template>
 
-      <p v-if="cargando" class="cargando">buscando…</p>
-    </div>
+      <p v-if="cargando" class="pensando">Dokumentuetan bilatzen…</p>
+    </main>
 
     <form class="entrada" @submit.prevent="preguntar">
+      <label class="oculto" for="pregunta">Zure galdera</label>
       <input
+        id="pregunta"
         ref="entrada"
         v-model="pregunta"
         type="text"
-        placeholder="¿Con cuánto tiempo deben avisarme de un cambio de turno?"
+        placeholder="Zenbat aurrerapenez jakinarazi behar didate txanda-aldaketa bat?"
         autocomplete="off"
       />
-      <button type="submit" :disabled="!puedeEnviar">Buscar</button>
+      <button type="submit" :disabled="!puedeEnviar">
+        {{ conLlm ? 'Galdetu' : 'Bilatu' }}
+      </button>
     </form>
   </div>
 </template>
 
 <style scoped>
 .marco {
-  max-width: 780px;
+  --ancho-texto: 40rem;
+  max-width: 64rem;
   margin: 0 auto;
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
-  padding: 0 16px;
+  padding: 0 clamp(16px, 4vw, 40px);
 }
 
+/* Cabecera */
 header {
-  padding: 20px 0 12px;
-  border-bottom: 1px solid var(--borde);
+  padding: 22px 0 14px;
 }
 .titulo {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
+h1 {
+  margin: 0;
+  font: 600 1.5rem/1.2 var(--lectura);
+  letter-spacing: -0.01em;
+}
 nav {
   display: flex;
-  gap: 2px;
+  gap: 4px;
   flex-shrink: 0;
 }
-.icono {
-  background: none;
-  border: 0;
-  padding: 5px;
-  border-radius: 7px;
-  cursor: pointer;
-  color: var(--suave);
+.icono,
+.documentos {
   display: inline-flex;
-  line-height: 0;
+  align-items: center;
+  gap: 7px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 6px;
+  cursor: pointer;
+  color: var(--gris);
+  font-size: 0.875rem;
 }
-.icono svg {
-  width: 19px;
-  height: 19px;
+.documentos {
+  padding: 6px 11px 6px 9px;
+  border-color: var(--linea);
+  color: var(--tinta);
+}
+.icono svg,
+.documentos svg {
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.4;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.icono:hover {
+.icono:hover,
+.documentos:hover {
   color: var(--acento);
-  background: var(--acento-flojo);
+  border-color: var(--acento);
 }
-.icono.activo {
+.documentos.activo {
+  background: var(--acento-flojo);
+  border-color: var(--acento);
   color: var(--acento);
-  background: var(--acento-flojo);
-}
-.icono:focus-visible {
-  outline: 2px solid var(--acento);
-  outline-offset: 1px;
-}
-h1 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
 }
 .estado {
   margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--suave);
+  font-size: 0.875rem;
+  color: var(--gris);
+}
+.sin-conexion {
+  color: var(--peligro);
 }
 
+/* Hilo */
 .hilo {
   flex: 1;
   overflow-y: auto;
-  padding: 18px 0;
+  padding: 8px 0 32px;
+  border-top: 1px solid var(--linea);
+  scroll-padding-top: 16px;
 }
 
 .vacio {
-  color: var(--suave);
-  font-size: 14px;
-  max-width: 58ch;
+  max-width: var(--ancho-texto);
+  padding-top: clamp(32px, 12vh, 120px);
+}
+.invitacion {
+  margin: 0 0 12px;
+  font: 500 clamp(1.75rem, 4vw, 2.5rem)/1.15 var(--lectura);
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+.explicacion {
+  margin: 0;
+  max-width: 34rem;
+  color: var(--gris);
 }
 
-.usuario {
-  background: var(--acento-flojo);
-  border-radius: var(--radio);
-  padding: 9px 13px;
-  margin: 0 0 14px auto;
-  max-width: 80%;
-  width: fit-content;
+/* La pregunta hace de titular de su respuesta. */
+.pregunta {
+  margin: 36px 0 14px;
+  max-width: var(--ancho-texto);
+  font: 700 1.1875rem/1.35 var(--interfaz);
+  text-wrap: balance;
 }
-
-.error {
-  color: #a4322a;
-  font-size: 14px;
+.pregunta:first-of-type {
+  margin-top: 24px;
 }
 
 .respuesta {
-  margin-bottom: 26px;
-}
-.redactada {
-  margin: 0 0 12px;
-  white-space: pre-wrap;
-  font-size: 15.5px;
-}
-.cursor {
-  opacity: 0.5;
-}
-.alarma {
-  margin: 0 0 12px;
-  padding: 8px 10px;
-  border-left: 3px solid var(--aviso);
-  background: var(--panel);
-  color: var(--aviso);
-  font-size: 13px;
-}
-.cabecera,
-.sin-resultados {
-  margin: 0 0 10px;
-  font-size: 13px;
-  color: var(--suave);
-}
-.alternable {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  background: none;
-  border: 0;
-  padding: 2px 0;
-  cursor: pointer;
-  font: inherit;
-  color: var(--suave);
-}
-.alternable:hover {
-  color: var(--acento);
-}
-.flecha {
-  font-size: 10px;
-}
-.pista {
-  opacity: 0.75;
-}
-.firma {
-  margin: 0 0 8px;
-  font-size: 11.5px;
-  color: var(--suave);
-}
-.firma .modelo {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.firma .relevo {
-  color: var(--aviso);
-}
-.contexto {
-  margin: 0 0 8px;
-  font-size: 12px;
-  color: var(--suave);
-  font-style: italic;
-}
-.cita-marca {
-  background: none;
-  border: 0;
-  padding: 0;
-  font: inherit;
-  color: var(--acento);
-  cursor: pointer;
-  font-weight: 600;
-}
-.cita-marca:hover {
-  text-decoration: underline;
-}
-.numero {
-  float: right;
-  font-size: 11px;
-  color: var(--suave);
-}
-.fragmento.destacado {
-  border-color: var(--acento);
-  box-shadow: 0 0 0 2px var(--acento-flojo);
-}
-.sin-resultados {
-  max-width: 58ch;
+  display: grid;
+  grid-template-columns: minmax(0, var(--ancho-texto));
+  padding-bottom: 8px;
 }
 
-.fragmento {
-  background: var(--panel);
-  border: 1px solid var(--borde);
-  border-radius: var(--radio);
-  padding: 12px 14px;
-  margin-bottom: 10px;
+.redactada {
+  margin: 0 0 14px;
+  white-space: pre-wrap;
+  font: 1.0625rem/1.7 var(--lectura);
+  font-optical-sizing: auto;
 }
-.cita {
+.redactada strong {
+  font-weight: 650;
+}
+.cita-marca {
+  display: inline-block;
+  min-width: 1.35em;
+  margin: 0 1px;
+  padding: 0 4px;
+  vertical-align: 0.35em;
+  border: 0;
+  border-radius: 3px;
+  background: var(--acento-flojo);
+  color: var(--acento);
+  font: 700 0.6875rem/1.5 var(--interfaz);
+  text-align: center;
+  cursor: pointer;
+}
+.cita-marca:hover {
+  background: var(--acento);
+  color: var(--sobre-acento);
+}
+.cursor {
+  display: inline-block;
+  width: 0.5em;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: var(--acento);
+  animation: parpadeo 1s steps(2) infinite;
+}
+@keyframes parpadeo {
+  to { opacity: 0; }
+}
+.pensando {
+  margin: 0 0 14px;
+  color: var(--gris);
+  font-style: italic;
+  font-family: var(--lectura);
+}
+
+/* Avisos */
+.alarma {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--aviso);
+  background: var(--hoja);
+  color: var(--aviso);
+  font-size: 0.875rem;
+}
+.error {
+  max-width: var(--ancho-texto);
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--peligro);
+  background: var(--hoja);
+  color: var(--peligro);
+  font-size: 0.9375rem;
+}
+.sin-resultados {
+  max-width: var(--ancho-texto);
+  margin: 0;
+  color: var(--gris);
+}
+.contexto,
+.firma {
   margin: 0 0 6px;
-  font-size: 12px;
+  font-size: 0.8125rem;
+  color: var(--gris);
+}
+.contexto {
+  font-style: italic;
+}
+.relevo {
+  color: var(--aviso);
+}
+
+.alternable {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  color: var(--acento);
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+.alternable:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.flecha {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+.flecha.girada {
+  transform: rotate(90deg);
+}
+.recuento {
+  margin: 0 0 4px;
+  font-size: 0.875rem;
+  color: var(--gris);
+}
+
+/* Fragmentos: extractos del documento, con el número en el margen. */
+.fragmentos {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  max-width: var(--ancho-texto);
+}
+.fragmento {
+  position: relative;
+  margin: 0 0 12px;
+  padding: 14px 18px 14px 44px;
+  background: var(--hoja);
+  border: 1px solid var(--linea);
+  border-radius: 2px;
+  scroll-margin: 24px;
+}
+.numero {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  font: 600 1rem/1.4 var(--lectura);
+  color: var(--acento);
+}
+.fragmento.destacado {
+  animation: subrayado 1.6s ease-out;
+}
+@keyframes subrayado {
+  0%, 40% {
+    border-color: var(--acento);
+    box-shadow: inset 4px 0 0 var(--acento);
+  }
+  100% {
+    border-color: var(--linea);
+    box-shadow: inset 0 0 0 transparent;
+  }
+}
+
+.cita {
+  margin: 0 0 8px;
   display: flex;
-  gap: 8px;
+  gap: 4px 12px;
   flex-wrap: wrap;
   align-items: baseline;
+  font-size: 0.8125rem;
 }
 .cita a {
   color: var(--acento);
+  font-weight: 700;
   text-decoration: none;
-  font-weight: 600;
 }
 .cita a:hover {
   text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.cita a.via-app {
+  font-weight: 400;
+  color: var(--gris);
+}
+.copiada {
+  color: var(--acento);
 }
 .aproximado {
   color: var(--aviso);
 }
-.via-app,
-.copiada {
-  font-weight: 400;
-  color: var(--suave);
-}
-.copiada {
-  color: var(--acento);
-}
 .ruta {
   width: 100%;
-  margin: 4px 0 8px;
-  padding: 5px 7px;
+  margin: 0 0 10px;
+  padding: 6px 8px;
   border: 1px solid var(--acento);
-  border-radius: 6px;
-  background: var(--fondo);
-  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  border-radius: 4px;
+  background: var(--papel);
+  font: 0.75rem/1.4 var(--codigo);
 }
 
 .texto {
   margin: 0;
+  font: 0.9375rem/1.65 var(--lectura);
 }
 
 .mas {
   margin-top: 8px;
+  padding: 0;
   background: none;
   border: 0;
-  padding: 0;
-  color: var(--suave);
-  font-size: 12px;
+  color: var(--gris);
+  font-size: 0.8125rem;
   cursor: pointer;
   text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.mas:hover {
+  color: var(--acento);
 }
 .completo {
   margin: 10px 0 0;
-  padding: 10px;
-  background: var(--fondo);
-  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--papel);
+  border-radius: 2px;
   white-space: pre-wrap;
-  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 0.875rem/1.6 var(--lectura);
   overflow-x: auto;
 }
 
-.cargando {
-  color: var(--suave);
-  font-size: 14px;
-}
-
+/* Entrada */
 .entrada {
   display: flex;
   gap: 8px;
-  padding: 12px 0 20px;
-  border-top: 1px solid var(--borde);
+  padding: 14px 0 22px;
+  border-top: 1px solid var(--linea);
 }
 .entrada input {
   flex: 1;
-  padding: 10px 12px;
-  border: 1px solid var(--borde);
-  border-radius: var(--radio);
-  background: var(--panel);
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--linea);
+  border-radius: 8px;
+  background: var(--hoja);
+  font-size: 1rem;
+}
+.entrada input::placeholder {
+  color: var(--gris);
+  opacity: 0.8;
 }
 .entrada input:focus {
   outline: 2px solid var(--acento);
   outline-offset: -1px;
+  border-color: var(--acento);
 }
 .entrada button {
-  padding: 10px 18px;
+  padding: 0 22px;
   border: 0;
-  border-radius: var(--radio);
+  border-radius: 8px;
   background: var(--acento);
-  color: #fff;
+  color: var(--sobre-acento);
+  font-weight: 700;
   cursor: pointer;
 }
+.entrada button:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
 .entrada button:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: default;
+}
+
+.oculto {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .documentos {
+    font-size: 0;
+    gap: 0;
+    padding: 6px;
+  }
 }
 </style>

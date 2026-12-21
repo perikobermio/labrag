@@ -11,8 +11,12 @@ ese mismo campo y el frontend no cambiara.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
+import os
+import shutil
+import tempfile
 import threading
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -36,7 +40,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import cache, config, db, embeddings, followup, generation, ocr
-from .ingest import loaders, scan, upload
+from .ingest import incorporar, loaders, scan, upload
 from .ingest.pipeline import ingest_file
 from .retrieval.base import Hit
 from .retrieval.hybrid import HybridRetriever
@@ -86,6 +90,7 @@ def health(conn: psycopg.Connection = Depends(get_conn)) -> dict:
         "link_mode": config.DOCS_LINK_MODE,
         "retriever": DEFAULT_RETRIEVER,
         "docs_path": str(config.DOCS_PATH),
+        "docs_path_display": config.docs_path_display(),
         "accepted": sorted(loaders.SUPPORTED),
         "max_upload_mb": config.MAX_UPLOAD_MB,
     }
@@ -198,6 +203,92 @@ async def ingest(
     return {"results": resultados, "pending_vectors": pendientes}
 
 
+@app.post("/incorporate", status_code=201)
+async def incorporar_documento(
+    tareas: BackgroundTasks,
+    files: list[UploadFile] = File(..., description="uno o varios; se unen en este orden"),
+    folder: str = Form("", description="carpeta de destino dentro de DOCS_PATH; '' = raiz"),
+    name: str = Form(..., description="nombre del fichero resultante, sin extension"),
+    conn: psycopg.Connection = Depends(get_conn),
+) -> dict:
+    """Une los ficheros en UN documento, lo guarda donde se indique y lo ingiere.
+
+    La fecha del documento no se pide: se saca del propio documento (ver
+    `ingest/fechas.py`) y se puede corregir despues con PATCH /documents/{id}.
+
+    La lectura, el OCR y el troceado son los del escaneo (`ingest_file`); la
+    vectorizacion va en segundo plano. Ver `ingest/incorporar.py`.
+    """
+    limite = config.MAX_UPLOAD_MB * 1024 * 1024
+    temporal = Path(tempfile.mkdtemp(prefix="labrag-subida-"))
+    try:
+        partes = []
+        for i, subido in enumerate(files):
+            nombre = Path(subido.filename or f"parte-{i + 1}").name
+            ruta = temporal / f"{i:03d}{Path(nombre).suffix.lower()}"
+            tamano = 0
+            with ruta.open("wb") as fh:
+                # A trozos: un fichero de 100 MB no tiene por que caber en RAM.
+                while trozo := await subido.read(1 << 20):
+                    tamano += len(trozo)
+                    if tamano > limite:
+                        raise HTTPException(
+                            413, f"{nombre} fitxategiak {config.MAX_UPLOAD_MB} MB-ko muga gainditzen du"
+                        )
+                    fh.write(trozo)
+            if not tamano:
+                raise HTTPException(422, f"{nombre}: fitxategi hutsa")
+            partes.append(incorporar.Parte(nombre=nombre, ruta=ruta))
+
+        try:
+            destino = incorporar.componer(partes, name, folder)
+        except upload.RejectedUpload as exc:
+            raise HTTPException(422, str(exc))
+        except Exception as exc:
+            # Un PDF corrupto hace fallar a pypdf con cualquier excepcion.
+            log.warning("no se pudo componer %s: %s", name, exc)
+            raise HTTPException(422, f"ezin izan dira fitxategiak batu: {exc}")
+    finally:
+        shutil.rmtree(temporal, ignore_errors=True)
+
+    estado = ingest_file(
+        conn,
+        destino,
+        scan.tipo_por_carpeta(destino, config.DOCS_PATH),
+        force=False,
+        relocate=False,
+    )
+    relativa = config.ruta_guardada(destino)
+    if estado == "failed":
+        destino.unlink(missing_ok=True)
+        raise HTTPException(
+            422, "ezin izan da dokumentuko testua atera (eskaneatua eta OCRrik gabe?)"
+        )
+    if estado == "skipped":
+        # Mismo contenido que algo ya indexado: la copia sobra.
+        existente = conn.execute(
+            "SELECT source_path FROM documents WHERE sha256 = %s",
+            (loaders.sha256_file(destino),),
+        ).fetchone()
+        destino.unlink(missing_ok=True)
+        donde = _ruta_relativa(existente["source_path"]) if existente else "indizean"
+        return {
+            "status": "skipped",
+            "path": relativa,
+            "detail": f"eduki hori lehendik dago hemen: {donde}",
+        }
+
+    tareas.add_task(vectorizar_pendientes)
+    doc = conn.execute(
+        "SELECT id, title, page_count, document_date, ingested_at, "
+        "meta->>'date_source' AS date_source, "
+        "(SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunks "
+        "FROM documents d WHERE source_path = %s",
+        (relativa,),
+    ).fetchone()
+    return {"status": estado, "path": relativa, "document": doc}
+
+
 def _vectorizar_devolviendo_cuenta() -> int:
     """Rellena vectores y devuelve cuantos, para el estado del escaneo."""
     from .embed import rellenar
@@ -223,7 +314,7 @@ def escanear(tareas: BackgroundTasks) -> dict:
     carpeta grande son minutos. El avance se consulta en `GET /scan`.
     """
     if scan.estado()["running"]:
-        raise HTTPException(409, "ya hay un escaneo en marcha")
+        raise HTTPException(409, "eskaneatze bat abian dago dagoeneko")
     tareas.add_task(_escanear_en_segundo_plano)
     return {"started": True, "path": str(config.DOCS_PATH)}
 
@@ -241,6 +332,30 @@ def vaciar_cache(conn: psycopg.Connection = Depends(get_conn)) -> dict:
     return {"deleted": cache.vaciar(conn)}
 
 
+class CambiosDocumento(BaseModel):
+    # Obligatorio pero admite null: null = "no se sabe la fecha".
+    document_date: dt.date | None = Field(..., description="fecha del documento")
+
+
+@app.patch("/documents/{document_id}")
+def editar_documento(
+    document_id: int,
+    cambios: CambiosDocumento,
+    conn: psycopg.Connection = Depends(get_conn),
+) -> dict:
+    """Corrige la fecha del documento (la de los metadatos no siempre acierta)."""
+    row = conn.execute(
+        "UPDATE documents SET document_date = %s, "
+        "meta = meta || '{\"date_source\": \"manual\"}' WHERE id = %s "
+        "RETURNING id, document_date, meta->>'date_source' AS date_source",
+        (cambios.document_date, document_id),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, f"ez da {document_id} dokumentua aurkitu")
+    conn.commit()
+    return row
+
+
 @app.delete("/documents/{document_id}")
 def borrar_documento(
     document_id: int, conn: psycopg.Connection = Depends(get_conn)
@@ -251,12 +366,12 @@ def borrar_documento(
         (document_id,),
     ).fetchone()
     if not row:
-        raise HTTPException(404, f"documento {document_id} no encontrado")
+        raise HTTPException(404, f"ez da {document_id} dokumentua aurkitu")
     conn.commit()
     return {
         "deleted": document_id,
         "title": row["title"],
-        "file_kept_at": row["source_path"],
+        "file_kept_at": config.ruta_visible(row["source_path"]),
     }
 
 
@@ -526,6 +641,8 @@ def _ruta_relativa(source_path: str) -> str:
     Si el fichero esta fuera de DOCS_PATH (ingerido antes de cambiarla, o desde
     otro sitio), se devuelve solo el nombre: no tiene sitio en el arbol.
     """
+    if not Path(source_path).is_absolute():
+        return source_path
     try:
         return str(Path(source_path).resolve().relative_to(config.DOCS_PATH))
     except (ValueError, OSError):
@@ -537,7 +654,8 @@ def documents(conn: psycopg.Connection = Depends(get_conn)) -> dict:
     rows = conn.execute(
         """
         SELECT d.id, d.title, d.doc_type, d.page_count, d.source_path,
-               d.ingested_at,
+               d.ingested_at, d.document_date,
+               d.meta->>'date_source' AS date_source,
                (d.meta ? 'superseded') AS superseded,
                (d.meta ? 'ocr') AS ocr,
                (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunks
@@ -546,13 +664,79 @@ def documents(conn: psycopg.Connection = Depends(get_conn)) -> dict:
         """
     ).fetchall()
     for fila in rows:
-        absoluta = fila.pop("source_path")
-        fila["path"] = _ruta_relativa(absoluta)
+        guardada = fila.pop("source_path")
+        fila["path"] = _ruta_relativa(guardada)
+        absoluta = config.ruta_visible(guardada)
         fila["local_path"] = absoluta
         fila["file_url"] = "file://" + pathname2url(absoluta)
     return {
         "documents": rows,
-        "root": str(config.DOCS_PATH),
+        "root": config.docs_path_display(),
+        "link_mode": config.DOCS_LINK_MODE,
+    }
+
+
+@app.get("/documents/tree")
+def arbol_documentos(conn: psycopg.Connection = Depends(get_conn)) -> dict:
+    """La carpeta de documentos TAL CUAL esta en disco, cruzada con el indice.
+
+    Lista todo lo que hay (tambien lo no admitido o aun sin indexar), para que
+    el panel refleje la carpeta de origen y no solo lo que ya esta en la base.
+    Las rutas son relativas a DOCS_PATH; `root` es la ruta de la carpeta vista
+    desde fuera del contenedor, que es la que se muestra.
+    """
+    indexados = {d["path"]: d for d in documents(conn)["documents"]}
+    raiz = config.DOCS_PATH
+    nodos: list[dict] = []
+    vistos: set[str] = set()
+
+    if raiz.is_dir():
+        # followlinks=False: un enlace simbolico no saca el recorrido de la
+        # carpeta. Los ocultos (.DS_Store, .~lock...) no son documentos.
+        for actual, dirs, files in os.walk(raiz, followlinks=False):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            base = Path(actual)
+            rel_dir = base.relative_to(raiz).as_posix()
+            if rel_dir != ".":
+                nodos.append({"path": rel_dir, "kind": "dir"})
+            for nombre in sorted(files):
+                if nombre.startswith("."):
+                    continue
+                fichero = base / nombre
+                rel = fichero.relative_to(raiz).as_posix()
+                try:
+                    info = fichero.stat()
+                except OSError:
+                    continue
+                vistos.add(rel)
+                nodos.append({
+                    "path": rel,
+                    "kind": "file",
+                    "size": info.st_size,
+                    "mtime": info.st_mtime,
+                    "supported": fichero.suffix.lower() in loaders.SUPPORTED,
+                    "on_disk": True,
+                    "doc": indexados.get(rel),
+                })
+
+    # Lo indexado que ya no esta en la carpeta: sigue siendo consultable, asi
+    # que se muestra, marcado, en lugar de desaparecer del panel.
+    for ruta, doc in indexados.items():
+        if ruta not in vistos:
+            nodos.append({
+                "path": ruta,
+                "kind": "file",
+                "size": None,
+                "mtime": None,
+                "supported": True,
+                "on_disk": False,
+                "doc": doc,
+            })
+
+    return {
+        "root": config.docs_path_display(),
+        "exists": raiz.is_dir(),
+        "nodes": nodos,
         "link_mode": config.DOCS_LINK_MODE,
     }
 
@@ -569,7 +753,7 @@ def document(
         (document_id,),
     ).fetchone()
     if not doc:
-        raise HTTPException(404, f"documento {document_id} no encontrado")
+        raise HTTPException(404, f"ez da {document_id} dokumentua aurkitu")
     if page is not None:
         row = conn.execute(
             "SELECT content FROM document_pages WHERE document_id = %s AND page_no = %s",
@@ -588,10 +772,12 @@ def original(document_id: int, conn: psycopg.Connection = Depends(get_conn)):
         "SELECT source_path, title FROM documents WHERE id = %s", (document_id,)
     ).fetchone()
     if not row:
-        raise HTTPException(404, f"documento {document_id} no encontrado")
-    path = Path(row["source_path"])
+        raise HTTPException(404, f"ez da {document_id} dokumentua aurkitu")
+    path = config.ruta_real(row["source_path"])
     if not path.is_file():
-        raise HTTPException(410, f"el original ya no esta en {path}")
+        raise HTTPException(
+            410, f"jatorrizkoa jada ez dago hemen: {config.ruta_visible(row['source_path'])}"
+        )
     return FileResponse(path, filename=path.name)
 
 

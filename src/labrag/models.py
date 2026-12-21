@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 
@@ -23,6 +24,8 @@ class LoadedDocument:
     doc_type: str | None = None
     pages: list[Page] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
+    # Fecha del propio documento, no la de incorporacion (esa la pone la base).
+    document_date: date | None = None
 
     @property
     def page_count(self) -> int:

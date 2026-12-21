@@ -13,6 +13,7 @@ import shutil
 from pathlib import Path
 
 from .. import config, ocr
+from . import fechas
 from ..models import LoadedDocument, Page
 
 log = logging.getLogger(__name__)
@@ -179,11 +180,14 @@ def load(path: Path, doc_type: str | None = None) -> LoadedDocument:
     # incrustado se conserva en meta por si hace falta.
     title = path.stem.replace("_", " ").strip()
     meta["extension"] = ext
+    fecha, origen = fechas.fecha_documento(path, pages)
+    meta["date_source"] = origen
     return LoadedDocument(
-        source_path=str(path),
+        source_path=config.ruta_guardada(path),
         title=title,
         sha256=sha256_file(path),
         doc_type=doc_type,
         pages=pages,
         meta=meta,
+        document_date=fecha,
     )

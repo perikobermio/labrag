@@ -11,6 +11,7 @@ dependencia entera para dos campos.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -86,11 +87,18 @@ class OpenAICompatibleGenerator:
 
     # ------------------------------------------------------------------ http
 
-    def _headers(self) -> dict:
+    def _headers(self, sesion: str | None = None) -> dict:
         cabeceras = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
+        if self.provider == "opencode":
+            # OpenCode Go rechaza las peticiones sin sesion (MissingSessionID) y
+            # pide que el cliente se identifique con su propio user-agent, no
+            # con el de la libreria HTTP.
+            cabeceras["User-Agent"] = "labrag/1.0"
+            if sesion:
+                cabeceras["x-opencode-session"] = sesion
         if self.provider == "openrouter":
             # OpenRouter usa estas dos para atribuir el trafico.
             cabeceras["HTTP-Referer"] = config.LLM_APP_URL
@@ -118,6 +126,18 @@ class OpenAICompatibleGenerator:
         if self.provider == "openrouter":
             return {"reasoning": {"exclude": True}}
         return {}
+
+    @staticmethod
+    def _sesion(question: str, history) -> str:
+        """Identificador estable de la conversacion.
+
+        La API no guarda sesiones (el historial lo manda el cliente), asi que
+        se deriva de la PRIMERA pregunta: es la misma en todos los turnos de una
+        conversacion y distinta entre conversaciones. Sirve a OpenCode para
+        enrutar y aprovechar la cache de prompt.
+        """
+        primera = history[0].pregunta if history else question
+        return "labrag-" + hashlib.sha256(primera.encode()).hexdigest()[:24]
 
     def _cuerpo(self, question: str, hits: list[Hit], stream: bool, history) -> dict:
         return {
@@ -149,7 +169,7 @@ class OpenAICompatibleGenerator:
                     "POST",
                     f"{self.base_url}/chat/completions",
                     json=cuerpo,
-                    headers=self._headers(),
+                    headers=self._headers(self._sesion(question, history or [])),
                 ) as res:
                     if res.status_code >= 400:
                         res.read()

@@ -86,7 +86,7 @@ def escanear(vectorizar=None) -> dict:
         )
 
         if not raiz.is_dir():
-            _estado["error"] = f"no existe la carpeta {raiz}"
+            _estado["error"] = f"ez dago {raiz} karpetarik"
             log.error("%s", _estado["error"])
             return estado()
 

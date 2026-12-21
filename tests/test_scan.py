@@ -95,7 +95,7 @@ def test_una_carpeta_inexistente_se_reporta(client, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "DOCS_PATH", tmp_path / "no-existe")
     client.post("/scan")
     estado = client.get("/scan").json()
-    assert "no existe la carpeta" in estado["error"]
+    assert "karpetarik" in estado["error"]
 
 
 def test_no_se_solapan_dos_escaneos(client, monkeypatch):
@@ -103,7 +103,7 @@ def test_no_se_solapan_dos_escaneos(client, monkeypatch):
     monkeypatch.setitem(scan._estado, "running", True)
     r = client.post("/scan")
     assert r.status_code == 409
-    assert "en marcha" in r.json()["detail"]
+    assert "abian" in r.json()["detail"]
 
 
 def test_el_estado_no_devuelve_una_linea_por_fichero_ya_indexado(client):
@@ -135,3 +135,42 @@ def test_el_escaneo_no_sale_de_docs_path(client, docs):
     ]
     assert "de-fuera" not in rutas
     assert "tampoco" not in rutas
+
+
+def test_la_ruta_se_guarda_relativa_a_docs_path(client, docs, db_conn):
+    """Host (/home/...) y contenedor (/app/docs) ven la misma carpeta con otra
+    ruta: con rutas absolutas se reubicaban mutuamente en cada escaneo."""
+    client.post("/scan")
+    rutas = {r["source_path"] for r in db_conn.execute("SELECT source_path FROM documents")}
+    assert rutas == {"convenio/2024/convenio.pdf", "manual/alta.md", "suelto.txt"}
+
+    # La misma carpeta vista desde otra ruta: nada se reubica.
+    otra = docs.parent / "montada"
+    otra.symlink_to(docs)
+    config.DOCS_PATH = otra
+    client.post("/scan")
+    estado = client.get("/scan").json()
+    assert estado["relocated"] == 0 and estado["skipped"] == 3
+
+    # Y el original se sigue sirviendo.
+    doc_id = client.get("/documents").json()["documents"][0]["id"]
+    assert client.get(f"/documents/{doc_id}/original").status_code == 200
+
+
+def test_el_arbol_refleja_la_carpeta_entera(client, docs):
+    """Muestra tambien lo no admitido y lo aun sin indexar, no solo la base."""
+    client.post("/ingest", files={"files": ("nuevo.txt", b"Articulo 9. Texto suficiente.", "text/plain")})
+    (docs / ".oculto").write_text("x")
+    arbol = client.get("/documents/tree").json()
+    por_ruta = {n["path"]: n for n in arbol["nodes"]}
+
+    assert por_ruta["convenio"]["kind"] == "dir"
+    assert por_ruta["convenio/2024"]["kind"] == "dir"
+    assert por_ruta["hoja.xlsx"]["supported"] is False
+    assert por_ruta["suelto.txt"]["doc"] is None, "admitido pero sin indexar"
+    assert por_ruta["nuevo.txt"]["doc"]["chunks"] >= 1
+    assert ".oculto" not in por_ruta
+
+    (docs / "nuevo.txt").unlink()
+    nodo = {n["path"]: n for n in client.get("/documents/tree").json()["nodes"]}["nuevo.txt"]
+    assert nodo["on_disk"] is False and nodo["doc"], "indexado pero ya no en la carpeta"

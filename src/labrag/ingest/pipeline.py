@@ -66,8 +66,9 @@ def insert_document(conn: psycopg.Connection, doc: LoadedDocument) -> int:
     row = conn.execute(
         """
         INSERT INTO documents
-            (source_path, title, doc_type, sha256, page_count, char_count, meta)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+            (source_path, title, doc_type, sha256, page_count, char_count, meta,
+             document_date)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
         (
@@ -78,6 +79,7 @@ def insert_document(conn: psycopg.Connection, doc: LoadedDocument) -> int:
             doc.page_count,
             doc.char_count,
             json.dumps(doc.meta),
+            doc.document_date,
         ),
     ).fetchone()
     doc_id = row["id"]
@@ -126,6 +128,14 @@ def ingest_file(
             "SELECT id, source_path FROM documents WHERE sha256 = %s", (doc.sha256,)
         ).fetchone()
         if existing:
+            # Documentos indexados antes de existir la columna: se completa su
+            # fecha al pasar por ellos, sin necesidad de reingerir.
+            conn.execute(
+                "UPDATE documents SET document_date = %s, "
+                "meta = meta || jsonb_build_object('date_source', %s::text) "
+                "WHERE id = %s AND document_date IS NULL",
+                (doc.document_date, doc.meta.get("date_source"), existing["id"]),
+            )
             if not force:
                 if relocate and existing["source_path"] != doc.source_path:
                     # Mismo contenido en otra ruta: el fichero se ha movido (o

@@ -8,3 +8,4 @@ python-multipart==0.0.20
 anthropic==1.0.0
 httpx==0.28.1
 fastembed==0.8.0
+docxcompose==2.2.0

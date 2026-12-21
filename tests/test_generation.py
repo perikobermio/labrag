@@ -41,8 +41,8 @@ HITS = [hit(1, "Los cambios de turno se avisan con 48 horas."),
 
 def test_el_prompt_numera_los_fragmentos_desde_uno():
     prompt = build_user_prompt("¿cuánto preaviso?", HITS)
-    assert "[1] convenio · Articulo 34 · p. 1" in prompt
-    assert "[2] convenio · Articulo 35 · p. 2" in prompt
+    assert "[1] convenio · Articulo 34 · 1. or." in prompt
+    assert "[2] convenio · Articulo 35 · 2. or." in prompt
     assert "48 horas" in prompt
     assert prompt.rstrip().endswith("Pregunta: ¿cuánto preaviso?")
 
@@ -708,3 +708,13 @@ def test_acotar_a_un_documento_no_reusa_la_respuesta_sin_acotar(cliente_llm, db_
     ).json()
     assert sin_acotar["cached"] is False
     assert acotada["cached"] is False, "otra acotación, otra clave"
+
+
+def test_el_prompt_pide_responder_en_el_idioma_de_la_pregunta():
+    """La interfaz está en euskera, pero se pregunta en euskera o en castellano:
+    la respuesta tiene que seguir a la pregunta, no a los fragmentos."""
+    from labrag.generation.base import SYSTEM_PROMPT
+
+    assert "mismo idioma en que está escrita la pregunta" in SYSTEM_PROMPT
+    assert "euskera" in SYSTEM_PROMPT
+    assert "Respondes en castellano" not in SYSTEM_PROMPT
