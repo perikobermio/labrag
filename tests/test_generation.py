@@ -2,7 +2,7 @@
 
 Lo que se verifica aqui es lo que NO depende del proveedor: el prompt anclado,
 la resolucion de citas y el contrato del endpoint. Eso es lo que se mantiene
-igual cuando Claude se sustituya por el modelo local del NAS.
+igual aunque cambie el modelo.
 """
 from __future__ import annotations
 
@@ -95,40 +95,15 @@ def test_pagina_omitida_si_el_documento_no_pagina():
 
 def test_sin_proveedor_la_generacion_no_esta_disponible(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "none")
-    monkeypatch.setattr(config, "LLM_PROVIDERS", ["none"])
     assert generation.describe()["enabled"] is False
     with pytest.raises(generation.GeneratorUnavailable, match="modo busqueda"):
         generation.get_generator()
 
 
 def test_proveedor_desconocido_lo_dice(monkeypatch):
-    monkeypatch.setattr(config, "LLM_PROVIDER", "gpt-casero")
-    monkeypatch.setattr(config, "LLM_PROVIDERS", ["gpt-casero"])
+    monkeypatch.setattr(config, "LLM_PROVIDER", "otro")
     with pytest.raises(generation.GeneratorUnavailable, match="desconocido"):
         generation.get_generator()
-
-
-def test_ollama_se_construye_sin_credenciales(monkeypatch):
-    """El proveedor del NAS no necesita claves: solo la URL."""
-    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
-    monkeypatch.setattr(config, "LLM_PROVIDERS", ["ollama"])
-    monkeypatch.setattr(config, "LLM_MODEL", "qwen3:4b")
-    gen = generation.get_generator()
-    assert (gen.provider, gen.model) == ("ollama", "qwen3:4b")
-    assert generation.describe() == {
-        "enabled": True, "provider": "ollama", "model": "qwen3:4b"
-    }, "un solo proveedor no se describe como cadena"
-
-
-def test_anthropic_sin_credenciales_da_mensaje_util(monkeypatch):
-    monkeypatch.setattr(config, "LLM_PROVIDER", "anthropic")
-    monkeypatch.setattr(config, "LLM_PROVIDERS", ["anthropic"])
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
-    estado = generation.describe()
-    if estado["enabled"]:
-        pytest.skip("hay credenciales de Anthropic en el entorno")
-    assert "ANTHROPIC_API_KEY" in estado["reason"]
 
 
 # -------------------------------------------------------------- endpoint /ask
@@ -246,6 +221,26 @@ def test_ask_en_streaming(cliente_llm):
     assert final["citations"][0]["marker"] == 1
 
 
+def test_un_fallo_al_cerrar_la_respuesta_llega_como_evento(cliente_llm, monkeypatch):
+    """Si algo falla tras el ultimo token (citas, cache), no se corta el stream:
+    el navegador recibe un evento error en vez de un 'Error in input stream'."""
+    from labrag import api
+
+    client, instalar = cliente_llm
+    instalar("Con 48 horas [1].")
+
+    def revienta(*a, **k):
+        raise RuntimeError("cache caida")
+
+    monkeypatch.setattr(api.cache, "guardar", revienta)
+    with client.stream("POST", "/ask", params={"q": "cambio de turno", "nocache": True}) as res:
+        eventos = sse_eventos(res.read().decode())
+
+    assert eventos[-1][0] == "error"
+    assert "cache caida" in eventos[-1][1]["detail"]
+    assert "delta" in [e for e, _ in eventos], "el texto ya enviado no se pierde"
+
+
 def test_ask_sin_resultados_no_llama_al_modelo(cliente_llm):
     client, instalar = cliente_llm
     gen = instalar("esto no deberia generarse")
@@ -298,7 +293,6 @@ def test_error_del_modelo_llega_al_navegador(cliente_llm):
 def test_health_informa_del_estado_de_la_llm(cliente_llm, monkeypatch):
     client, _ = cliente_llm  # sin generador falso: se mide el estado real
     monkeypatch.setattr(config, "LLM_PROVIDER", "none")
-    monkeypatch.setattr(config, "LLM_PROVIDERS", ["none"])
     llm = client.get("/health").json()["llm"]
     assert llm["enabled"] is False
     assert "modo busqueda" in llm["reason"]
@@ -311,7 +305,7 @@ def test_health_informa_del_estado_de_la_llm(cliente_llm, monkeypatch):
     "crudo,esperado",
     [
         ("Con 48 horas [1].", "Con 48 horas [1]."),
-        # lo que emite gpt-oss en Groq
+        # lo que emiten los modelos gpt-oss
         ("Son 22 días【1†L1-L4】.", "Son 22 días[1]."),
         ("Ver【2†L5】y【1†L1】.", "Ver[2]y[1]."),
         # listas y prosa de modelos pequeños
@@ -441,7 +435,7 @@ def test_sin_streaming_el_error_del_proveedor_es_un_codigo_http(cliente_llm):
 
     class Limitado(GeneradorFalso):
         def stream(self, question, hits, history=None):
-            raise RuntimeError("groq devolvio 429 (limite del plan gratuito)")
+            raise RuntimeError("OpenCode devolvio 429 (limite de uso de la suscripcion)")
             yield  # pragma: no cover
 
     from labrag import api
@@ -580,42 +574,6 @@ def test_el_streaming_anuncia_quien_contesta_antes_de_acabar(cliente_llm):
     datos = next(d for e, d in eventos if e == "provider")
     assert datos["provider"] == "falso"
     assert datos["model"] == "test-1"
-    assert datos["fallback_from"] == []
-
-
-def test_el_streaming_dice_de_quien_es_el_relevo(cliente_llm):
-    """Tras un relevo, la respuesta lleva de quién viene y por qué."""
-    from labrag import api
-    from labrag.generation.chain import ChainGenerator
-
-    client, instalar = cliente_llm
-    gen = instalar("da igual")
-
-    class Caido(GeneradorFalso):
-        provider = "groq"
-
-        def stream(self, question, hits, history=None):
-            raise RuntimeError("groq devolvio 429 (limite alcanzado)")
-            yield  # pragma: no cover
-
-    relevo = GeneradorFalso("Contesto yo [1].")
-    relevo.provider = "mistral"
-    relevo.model = "mistral-medium-latest"
-    cadena = ChainGenerator([Caido(""), relevo], ["groq", "mistral"])
-    api.generation.get_generator = lambda: cadena  # type: ignore[assignment]
-    try:
-        with client.stream("POST", "/ask", params={"q": "cambio de turno"}) as res:
-            eventos = sse_eventos(res.read().decode())
-    finally:
-        import importlib
-
-        importlib.reload(api.generation)
-
-    datos = next(d for e, d in eventos if e == "provider")
-    assert datos["provider"] == "mistral"
-    assert datos["model"] == "mistral-medium-latest"
-    assert datos["fallback_from"] == ["groq"]
-    assert "429" in datos["fallback_errors"][0]
 
 
 def test_una_peticion_meta_busca_dentro_del_documento_anterior(cliente_llm, db_conn):
@@ -718,3 +676,11 @@ def test_el_prompt_pide_responder_en_el_idioma_de_la_pregunta():
     assert "mismo idioma en que está escrita la pregunta" in SYSTEM_PROMPT
     assert "euskera" in SYSTEM_PROMPT
     assert "Respondes en castellano" not in SYSTEM_PROMPT
+
+
+def test_el_prompt_rechaza_listados_exhaustivos():
+    from labrag.generation.base import SYSTEM_PROMPT
+
+    assert "No puedo hacer listados completos de un documento" in SYSTEM_PROMPT
+    assert "Ezin dut dokumentu baten zerrenda osorik egin" in SYSTEM_PROMPT
+    assert "pregunta concreta cuya respuesta es una lista" in SYSTEM_PROMPT

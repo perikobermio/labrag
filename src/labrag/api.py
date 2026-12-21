@@ -486,9 +486,7 @@ def ask(
     # ingerir o re-vectorizar algo las respuestas se regeneran solas.
     clave = cache.clave(
         conn, q, k=tope, retriever=retriever, doc_type=doc_type,
-        # La cadena entera identifica la configuracion: si contesta el relevo,
-        # la respuesta sirve igual y no interesa cachearla dos veces.
-        modelo=getattr(generador, "cadena", generador.model),
+        modelo=generador.model,
         # Acotar a unos documentos cambia la respuesta: forma parte de la clave.
         documentos=",".join(map(str, documentos or [])),
         # El historial entra en la clave: la misma pregunta con otro contexto
@@ -579,12 +577,9 @@ def ask(
 
 def _quien_contesta(generador) -> dict:
     """Proveedor y modelo que estan atendiendo esta consulta."""
-    uso = generador.usage() if hasattr(generador, "usage") else {}
     return {
-        "provider": uso.get("provider") or getattr(generador, "provider", "?"),
-        "model": getattr(generador, "model", uso.get("model", "?")),
-        "fallback_from": uso.get("fallback_from") or [],
-        "fallback_errors": uso.get("fallback_errors") or [],
+        "provider": getattr(generador, "provider", "?"),
+        "model": getattr(generador, "model", "?"),
     }
 
 
@@ -615,18 +610,21 @@ def _sse(
         try:
             for trozo in trozos:
                 if not partes and generador is not None:
-                    # Con una cadena de proveedores, quien contesta se decide
-                    # antes del primer token: se anuncia ya, sin esperar al
-                    # `done`, para que la interfaz etiquete la respuesta desde
-                    # que empieza a escribirse.
+                    # Se anuncia el modelo ya, sin esperar al `done`, para que
+                    # la interfaz etiquete la respuesta desde que empieza a
+                    # escribirse.
                     yield sse("provider", _quien_contesta(generador))
                 partes.append(trozo)
                 yield sse("delta", {"text": trozo})
+            # finalizar (citas, cache) va DENTRO del try: si fallara fuera, la
+            # excepcion cortaria la respuesta a medias y el navegador solo
+            # veria un "Error in input stream" sin explicacion.
+            final = finalizar("".join(partes))
         except Exception as exc:  # el error llega al navegador, no se traga
             log.exception("fallo la generacion")
-            yield sse("error", {"detail": str(exc)})
+            yield sse("error", {"detail": str(exc) or type(exc).__name__})
             return
-        yield sse("done", finalizar("".join(partes)))
+        yield sse("done", final)
 
     return StreamingResponse(
         generar(),

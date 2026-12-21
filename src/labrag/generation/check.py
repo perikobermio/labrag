@@ -3,8 +3,8 @@
     PYTHONPATH=src python -m labrag.generation.check
     PYTHONPATH=src python -m labrag.generation.check --modelos
 
-Los catalogos de los planes gratuitos cambian sin avisar, asi que --modelos
-pregunta al proveedor que puede usar tu clave de verdad.
+El catalogo de OpenCode Go cambia sin avisar, asi que --modelos pregunta que
+modelos puede usar tu clave de verdad.
 """
 from __future__ import annotations
 
@@ -23,34 +23,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     estado = describe()
-    cadena = " -> ".join(config.LLM_PROVIDERS)
-    print(f"LLM_PROVIDER = {cadena}")
-    if len(config.LLM_PROVIDERS) > 1:
-        print("  (cadena de relevo: si el primero falla, contesta el siguiente)")
+    print(f"LLM_PROVIDER = {config.LLM_PROVIDER}")
     if not estado["enabled"]:
         print(f"  NO disponible: {estado['reason']}")
         return 1
 
     gen = get_generator()
-    usables = getattr(gen, "nombres", None)
-    if usables:
-        print(f"  usables  = {', '.join(usables)}")
-        descartados = [p for p in config.LLM_PROVIDERS if p not in usables]
-        if descartados:
-            print(f"  sin usar = {', '.join(descartados)} (revisa su clave)")
     print(f"  modelo   = {gen.model}")
-    for atributo, etiqueta in (("base_url", "url"), ("provider", "proveedor")):
-        if valor := getattr(gen, atributo, None):
-            print(f"  {etiqueta:8} = {valor}")
+    print(f"  url      = {gen.base_url}")
 
     if args.modelos:
-        if not hasattr(gen, "modelos"):
-            print("  (este proveedor no expone catalogo de modelos)")
-            return 0
         try:
             modelos = gen.modelos()
         except Exception as exc:
-            from .openai_compatible import explicar_conexion
+            from .opencode import explicar_conexion
 
             print(f"  no se pudo listar modelos: {explicar_conexion(exc)}")
             return 1

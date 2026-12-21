@@ -24,8 +24,8 @@ from ..models import Page
 # ---------------------------------------------------------------- parametros
 
 # Medido sobre este corpus (convenio bilingue): con 5 fragmentos de 600 tokens
-# el prompt se iba a 5.400 y no cabia en el limite del plan gratuito (8.000
-# tokens/min), asi que no se podia subir k para mejorar el recall. Con 350 se
+# el prompt se iba a 5.400 tokens, asi que no se podia subir k para mejorar
+# el recall sin chocar con el limite por minuto del proveedor. Con 350 se
 # pueden pasar 8-10 fragmentos por menos tokens que 3 antes.
 TARGET_TOKENS = 350   # tamano al que se apunta
 MAX_TOKENS = 500      # nunca se emite algo mas grande, salvo palabra unica

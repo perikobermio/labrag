@@ -1,9 +1,4 @@
-"""Generacion contra cualquier servicio que hable el dialecto de OpenAI.
-
-Cubre de una vez Groq, OpenRouter, Cerebras, Gemini (que publica un endpoint
-compatible), Mistral y cualquier otro: lo unico que cambia es la URL, la clave
-y el nombre del modelo. El prompt y la verificacion de citas son los mismos
-que para Claude o para el modelo local.
+"""Generacion con OpenCode Go, que habla el dialecto de OpenAI.
 
 Se usa httpx directamente y no el SDK de OpenAI: la peticion es una sola, el
 formato SSE esta estabilizado desde hace anios, y asi no se anade una
@@ -23,14 +18,10 @@ from .. import config
 from ..retrieval.base import Hit
 from .base import SYSTEM_PROMPT, Turno, build_user_prompt, recortar_historial
 
-log = logging.getLogger("labrag.llm.openai")
+log = logging.getLogger("labrag.llm.opencode")
 
 
 class MissingCredentials(Exception):
-    pass
-
-
-class MissingBaseUrl(Exception):
     pass
 
 
@@ -52,57 +43,40 @@ def explicar_conexion(exc: Exception) -> str:
     return f"no se pudo conectar con el proveedor: {texto}"
 
 
-class OpenAICompatibleGenerator:
+class OpenCodeGenerator:
+    provider = "opencode"
+
     def __init__(
         self,
         model: str | None = None,
         base_url: str | None = None,
         api_key: str | None = None,
-        provider: str | None = None,
     ):
-        self.provider = provider or config.LLM_PROVIDER
-        # Las tres piezas se resuelven en config.*_de(proveedor), que aplica la
-        # regla de "las globales solo con un unico proveedor". Resolverlas aqui
-        # a mano fue la causa de que Gemini recibiera la URL de Groq.
-        self.model = model or config.modelo_de(self.provider)
-        self.base_url = (base_url or config.base_url_de(self.provider)).rstrip("/")
-        self._api_key = (
-            api_key if api_key is not None else config.clave_de(self.provider)
-        )
+        self.model = model or config.LLM_MODEL
+        self.base_url = (base_url or config.LLM_BASE_URL).rstrip("/")
+        self._api_key = api_key if api_key is not None else config.LLM_API_KEY
         self._usage: dict = {}
 
-        if not self.base_url:
-            raise MissingBaseUrl(
-                f"falta la URL del proveedor {self.provider!r}: define LLM_BASE_URL"
-            )
         if not self._api_key:
-            variable = config.OPENAI_COMPATIBLE.get(self.provider, {}).get(
-                "key_env", "LLM_API_KEY"
-            )
             raise MissingCredentials(
-                f"falta la clave de {self.provider}: pon {variable} en el .env"
+                "falta la clave de OpenCode: pon OPENCODE_API_KEY en el .env"
             )
         if not self.model:
-            raise ValueError(f"falta LLM_MODEL para el proveedor {self.provider!r}")
+            raise ValueError("falta LLM_MODEL")
 
     # ------------------------------------------------------------------ http
 
     def _headers(self, sesion: str | None = None) -> dict:
+        # OpenCode Go rechaza las peticiones sin sesion (MissingSessionID) y pide
+        # que el cliente se identifique con su propio user-agent, no con el de
+        # la libreria HTTP.
         cabeceras = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
+            "User-Agent": "labrag/1.0",
         }
-        if self.provider == "opencode":
-            # OpenCode Go rechaza las peticiones sin sesion (MissingSessionID) y
-            # pide que el cliente se identifique con su propio user-agent, no
-            # con el de la libreria HTTP.
-            cabeceras["User-Agent"] = "labrag/1.0"
-            if sesion:
-                cabeceras["x-opencode-session"] = sesion
-        if self.provider == "openrouter":
-            # OpenRouter usa estas dos para atribuir el trafico.
-            cabeceras["HTTP-Referer"] = config.LLM_APP_URL
-            cabeceras["X-Title"] = "labrag"
+        if sesion:
+            cabeceras["x-opencode-session"] = sesion
         return cabeceras
 
     def _mensajes(self, question: str, hits: list[Hit], history) -> list[dict]:
@@ -114,18 +88,6 @@ class OpenAICompatibleGenerator:
             mensajes.append({"role": "assistant", "content": turno.respuesta})
         mensajes.append({"role": "user", "content": build_user_prompt(question, hits)})
         return mensajes
-
-    def _extras(self) -> dict:
-        """Ajustes que solo entiende un proveedor concreto.
-
-        OpenRouter sirve modelos de razonamiento que, si no se les dice lo
-        contrario, VUELCAN SU RAZONAMIENTO COMO RESPUESTA: visto en produccion,
-        una respuesta entera de nemotron era "We need to answer... Look at
-        fragments..." en ingles y cortada por el limite de tokens.
-        """
-        if self.provider == "openrouter":
-            return {"reasoning": {"exclude": True}}
-        return {}
 
     @staticmethod
     def _sesion(question: str, history) -> str:
@@ -141,7 +103,6 @@ class OpenAICompatibleGenerator:
 
     def _cuerpo(self, question: str, hits: list[Hit], stream: bool, history) -> dict:
         return {
-            **self._extras(),
             "model": self.model,
             "stream": stream,
             "stream_options": {"include_usage": True} if stream else None,
@@ -180,10 +141,8 @@ class OpenAICompatibleGenerator:
         except httpx.ConnectError as exc:
             raise ConnectionError(explicar_conexion(exc)) from exc
         except httpx.ReadTimeout as exc:
-            # Se traduce a TimeoutError para que la cadena lo reconozca como
-            # motivo de relevo y no como un fallo nuestro.
             raise TimeoutError(
-                f"{self.provider} no contesto en {config.LLM_READ_TIMEOUT:.0f} s"
+                f"OpenCode no contesto en {config.LLM_READ_TIMEOUT:.0f} s"
             ) from exc
 
     def _leer_sse(self, res: httpx.Response) -> Iterator[str]:
@@ -216,13 +175,13 @@ class OpenAICompatibleGenerator:
         )
 
     def _explicar(self, res: httpx.Response) -> str:
-        """Traduce los errores mas frecuentes de los planes gratuitos."""
+        """Traduce los errores mas frecuentes a algo que se pueda arreglar."""
         mensaje = ""
         try:
             cuerpo = res.json()
             detalle = cuerpo.get("error", cuerpo)
             if isinstance(detalle, dict):
-                # OpenAI y Groq usan error.message; Cerebras pone message en la
+                # Lo habitual es error.message, pero a veces message viene en la
                 # raiz. Descartarlo perdia el texto mas util de la respuesta.
                 mensaje = detalle.get("message") or detalle.get("detail") or ""
             else:
@@ -233,14 +192,14 @@ class OpenAICompatibleGenerator:
             mensaje = res.text[:300]
         pistas = {
             401: "clave invalida o ausente",
-            402: "la cuenta necesita facturacion activada para generar",
+            402: "la suscripcion no esta activa o no cubre este uso",
             403: "la clave no tiene permiso para este modelo",
-            404: f"el modelo {self.model!r} no existe en {self.provider}",
+            404: f"el modelo {self.model!r} no existe en OpenCode Go",
             413: "el prompt es demasiado grande: baja LLM_TOP_K",
-            429: "limite del plan gratuito alcanzado: espera o baja la frecuencia",
+            429: "limite de uso de la suscripcion alcanzado: espera un poco",
         }
         pista = pistas.get(res.status_code, "")
-        return f"{self.provider} devolvio {res.status_code}" + (
+        return f"OpenCode devolvio {res.status_code}" + (
             f" ({pista})" if pista else ""
         ) + (f": {mensaje}" if mensaje else "")
 
@@ -250,7 +209,7 @@ class OpenAICompatibleGenerator:
     # ------------------------------------------------------------ diagnostico
 
     def modelos(self) -> list[str]:
-        """Modelos que la clave puede usar. Los catalogos gratuitos cambian."""
+        """Modelos que la clave puede usar. El catalogo de Go cambia."""
         with httpx.Client(timeout=30.0) as cliente:
             res = cliente.get(f"{self.base_url}/models", headers=self._headers())
             res.raise_for_status()

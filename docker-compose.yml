@@ -1,5 +1,5 @@
-# Todo el despliegue en un sitio: `docker compose up -d` levanta Postgres,
-# Ollama y la API, y con restart: unless-stopped vuelven solos tras reiniciar
+# Todo el despliegue en un sitio: `docker compose up -d` levanta Postgres y la
+# API, y con restart: unless-stopped vuelven solos tras reiniciar
 # el NAS. El unico estado son los volumenes.
 services:
   db:
@@ -22,21 +22,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # Apagado por defecto: produccion usa los MISMOS proveedores que desarrollo
-  # (LLM_PROVIDER en el .env), que son externos. Queda aqui configurado para
-  # cuando interese el LLM local; entonces hay que arrancarlo con el perfil
-  # (`docker compose --profile ollama up -d`) Y anadir `ollama` a LLM_PROVIDER.
-  ollama:
-    image: ollama/ollama:latest
-    container_name: labrag-ollama
-    profiles: ["ollama"]
-    restart: unless-stopped
-    ports:
-      # Publicado para poder hacer `ollama pull` desde el host del NAS.
-      - "${OLLAMA_PORT:-11434}:11434"
-    volumes:
-      - ollama:/root/.ollama
-
   api:
     build: .
     image: labrag-api
@@ -45,23 +30,19 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # Las claves de los proveedores de LLM y el resto de la configuracion
-    # salen del .env, que NO va al repositorio.
+    # La clave de OpenCode y el resto de la configuracion salen del .env, que
+    # NO va al repositorio.
     # Todo lo que decide QUE modelos se usan sale de aqui y no se sobreescribe
-    # mas abajo: LLM_PROVIDER, LLM_MODEL_*, EMBED_PROVIDER, EMBED_MODEL,
-    # EMBED_DIM y las claves. Produccion responde con los mismos modelos que
+    # mas abajo: LLM_PROVIDER, LLM_MODEL, EMBED_PROVIDER, EMBED_MODEL,
+    # EMBED_DIM y la clave. Produccion responde con los mismos modelos que
     # desarrollo porque lee el mismo fichero.
     env_file:
       - .env
     environment:
-      # Estas tres mandan sobre el .env (en compose `environment` gana a
+      # Estas mandan sobre el .env (en compose `environment` gana a
       # `env_file`), porque dentro de la red de compose las direcciones son
       # otras: el .env esta escrito para ejecutar la API desde el host.
       DATABASE_URL: postgresql://${POSTGRES_USER:-labrag}:${POSTGRES_PASSWORD:-labrag}@db:5432/${POSTGRES_DB:-labrag}
-      # Solo se usa si se activa el perfil `ollama` y se anade a
-      # LLM_PROVIDER. Hay que reescribirlo igualmente: el localhost del .env,
-      # dentro del contenedor, es el propio contenedor.
-      OLLAMA_URL: http://ollama:11434
       # Escuchar en toda la LAN: con 127.0.0.1 el puerto publicado no sirve
       # de nada porque nadie fuera del contenedor llega.
       API_HOST: 0.0.0.0
@@ -85,5 +66,4 @@ services:
 
 volumes:
   pgdata:
-  ollama:
   fastembed:

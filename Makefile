@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate ingest chunk sample embed embed-all serve serve-lan front-install front-build front-dev bench llm-check eval test psql clean prod-build prod-up prod-down prod-logs prod-restart prod-ps prod-ingest prod-chunk prod-embed prod-shell prod-backup
+.PHONY: up down logs migrate ingest chunk sample embed embed-all serve serve-lan front-install front-build front-dev llm-check eval test psql clean prod-build prod-up prod-down prod-logs prod-restart prod-ps prod-ingest prod-chunk prod-embed prod-shell prod-backup
 
 # Desarrollo: solo la base de datos. La API se levanta a mano con `make serve`
 # para tener recarga en caliente.
@@ -53,9 +53,6 @@ front-build:
 
 front-dev:
 	cd frontend && npm run dev
-
-bench:
-	PYTHONPATH=src .venv/bin/python eval/bench_llm.py --muestra
 
 llm-check:
 	PYTHONPATH=src .venv/bin/python -m labrag.generation.check --modelos

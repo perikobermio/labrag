@@ -1,6 +1,6 @@
 """Modelos de embeddings: texto -> vector.
 
-Interfaz unica con dos implementaciones, igual que en la generacion: cambiar de
+Interfaz unica con dos implementaciones: cambiar de
 modelo es cambiar `EMBED_PROVIDER`/`EMBED_MODEL`, no tocar el codigo.
 
 Aqui, al contrario que con la LLM, lo LOCAL es la opcion sensata: un modelo de
@@ -131,44 +131,6 @@ class SentenceTransformerEmbedder:
         return self._codificar([texto], "query: ")[0]
 
 
-class OllamaEmbedder:
-    """Modelo de embeddings servido por Ollama (para el NAS, si se prefiere)."""
-
-    provider = "ollama"
-
-    def __init__(self, model: str | None = None, base_url: str | None = None):
-        self.model = model or config.EMBED_MODEL
-        self.base_url = (base_url or config.OLLAMA_URL).rstrip("/")
-        self.dim = config.EMBED_DIM
-        self._prefijos = "e5" in self.model.lower() or "bge" in self.model.lower()
-
-    def _pedir(self, textos: list[str], prefijo: str) -> list[list[float]]:
-        import httpx
-
-        if self._prefijos:
-            textos = [f"{prefijo}{t}" for t in textos]
-        # trust_env=False: Ollama es local y el proxy del entorno lo romperia.
-        with httpx.Client(timeout=httpx.Timeout(300.0), trust_env=False) as cliente:
-            res = cliente.post(
-                f"{self.base_url}/api/embed",
-                json={"model": self.model, "input": textos},
-            )
-            res.raise_for_status()
-            vectores = res.json()["embeddings"]
-        return [self._normalizar(v) for v in vectores]
-
-    @staticmethod
-    def _normalizar(v: list[float]) -> list[float]:
-        norma = sum(x * x for x in v) ** 0.5 or 1.0
-        return [x / norma for x in v]
-
-    def embed_passages(self, textos: list[str]) -> list[list[float]]:
-        return self._pedir(textos, "passage: ")
-
-    def embed_query(self, texto: str) -> list[float]:
-        return self._pedir([texto], "query: ")[0]
-
-
 class EmbedderUnavailable(Exception):
     pass
 
@@ -208,6 +170,4 @@ def _construir() -> Embedder:
             raise EmbedderUnavailable(
                 "falta sentence-transformers: pip install -r requirements.txt"
             ) from exc
-    if proveedor == "ollama":
-        return OllamaEmbedder()
     raise EmbedderUnavailable(f"EMBED_PROVIDER desconocido: {proveedor!r}")

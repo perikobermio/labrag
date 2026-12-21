@@ -1,9 +1,9 @@
-"""Contrato de generacion, comun a todos los proveedores.
+"""Contrato de generacion: prompt, historial y verificacion de citas.
 
-La unica pieza que cambia al pasar de Claude a un modelo local es la clase que
-implementa `Generator`. El prompt, el troceado de la respuesta y la
-verificacion de citas viven aqui y son identicos para todos: si el modelo
-local redacta peor, sera por el modelo, no porque se le pida otra cosa.
+La clase que habla con el proveedor (`OpenCodeGenerator`) implementa
+`Generator`. El prompt, el troceado de la respuesta y la verificacion de citas
+viven aqui, separados del transporte: cambiar de modelo dentro de OpenCode no
+cambia lo que se le pide.
 """
 from __future__ import annotations
 
@@ -49,7 +49,18 @@ que los fragmentos actuales no respaldan, no lo repitas como hecho.
 mostrado, hazlo con los fragmentos de este turno. Eso no es información que \
 falte: es trabajo de síntesis sobre lo que tienes delante. No pidas "un resumen \
 oficial", ni "el documento completo", ni más documentación: resume lo que hay, \
-citando, y di qué partes no cubren los fragmentos si es el caso."""
+citando, y di qué partes no cubren los fragmentos si es el caso.
+9. NO haces listados ni índices exhaustivos de un documento ("todos los \
+artículos del convenio", "el índice", "lista todos los capítulos", "qué temas \
+trata el documento entero"): solo ves unos pocos fragmentos y el resultado \
+saldría incompleto. Si te lo piden, NO enumeres nada de lo que haya en los \
+fragmentos; responde solo, en el idioma de la pregunta: "No puedo hacer \
+listados completos de un documento: solo respondo a preguntas concretas. \
+Pregúntame por un tema o un artículo determinado." (en euskera: "Ezin dut \
+dokumentu baten zerrenda osorik egin: galdera zehatzei bakarrik erantzuten \
+diet. Galdetu gai edo artikulu jakin bati buruz."). Esto no se aplica a una \
+pregunta concreta cuya respuesta es una lista (por ejemplo, "qué licencias \
+retribuidas hay"): esa se responde normalmente."""
 
 
 @dataclass(slots=True)
@@ -162,7 +173,7 @@ def recortar_historial(
 # Cada modelo cita a su manera. Se aceptan las variantes vistas en la practica
 # y se normalizan a [n]:
 #   [1]  [1][2]  [1, 3]        -> el formato pedido
-#   【1†L1-L4】                 -> lo que emite gpt-oss (Groq)
+#   【1†L1-L4】                 -> lo que emiten los modelos gpt-oss
 #   [Fragmento 2]              -> a veces, modelos pequenios
 _VARIANTES = re.compile(
     r"【\s*(\d{1,2})\s*(?:†[^】]*)?】"          # 【1†L1-L4】

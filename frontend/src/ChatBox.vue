@@ -211,14 +211,25 @@ async function preguntarConLlm(params, contexto) {
   const decodificador = new TextDecoder()
   let pendiente = ''
 
-  while (true) {
-    const { done, value } = await lector.read()
-    if (done) break
-    pendiente += decodificador.decode(value, { stream: true })
-    // Un evento SSE termina en línea en blanco; lo que quede se guarda.
-    const bloques = pendiente.split('\n\n')
-    pendiente = bloques.pop()
-    for (const bloque of bloques) aplicarEvento(turno, bloque)
+  try {
+    while (true) {
+      const { done, value } = await lector.read()
+      if (done) break
+      pendiente += decodificador.decode(value, { stream: true })
+      // Un evento SSE termina en línea en blanco; lo que quede se guarda.
+      const bloques = pendiente.split('\n\n')
+      pendiente = bloques.pop()
+      for (const bloque of bloques) aplicarEvento(turno, bloque)
+    }
+  } catch (e) {
+    // La conexión se cortó a mitad ("Error in input stream", "network error"):
+    // se conserva lo ya escrito y se explica en vez de mostrar el error crudo.
+    console.error('erantzuna moztu da', e)
+    turno.error = 'Zerbitzariarekiko konexioa eten egin da erantzuna idazten ari zela. Saiatu berriro.'
+  }
+  // Sin `done` ni `error` la respuesta quedó incompleta aunque no saltara nada.
+  if (turno.generando && !turno.error) {
+    turno.error = 'Erantzuna osatu gabe geratu da. Saiatu berriro.'
   }
   turno.generando = false
 }
@@ -485,13 +496,6 @@ function limpiar() {
                 Idazlea: {{ turno.llm.model }}<template v-if="turno.llm.provider">
                   ({{ turno.llm.provider }})</template><template v-if="turno.cached">,
                   cachetik berreskuratua</template>.
-                <!-- El relevo solo se anuncia si ha pasado AHORA: en una
-                     respuesta de caché describiría un fallo del pasado, cuando a
-                     esos proveedores no se les ha preguntado. -->
-                <span v-if="turno.llm.fallback_from?.length && !turno.cached" class="relevo">
-                  Erantzun ez dutenak: {{ turno.llm.fallback_from.join(', ') }};
-                  ordezkoak hartu du txanda.
-                </span>
               </p>
 
               <button
@@ -790,9 +794,6 @@ nav {
 }
 .contexto {
   font-style: italic;
-}
-.relevo {
-  color: var(--aviso);
 }
 
 .alternable {

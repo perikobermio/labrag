@@ -139,100 +139,29 @@ HYBRID_RESERVE = int(_env("HYBRID_RESERVE", "0"))
 HNSW_EF_SEARCH = int(_env("HNSW_EF_SEARCH", "60"))
 
 # --- FASE 7: generacion ---------------------------------------------------
-# Cambiar de proveedor es cambiar esta linea. "none" deja la app en modo
-# busqueda: /ask responde 503 y el frontend sigue funcionando sin redaccion.
-# Admite una cadena: "groq,gemini,ollama". Si el primero falla (cuota, caida,
-# red) contesta el siguiente. El primero es el proveedor "principal".
-LLM_PROVIDERS = [
-    p.strip().lower()
-    for p in _env("LLM_PROVIDER", "none").split(",")
-    if p.strip()
-] or ["none"]
-LLM_PROVIDER = LLM_PROVIDERS[0]
+# La redaccion la hace OpenCode Go. "none" deja la app en modo busqueda: /ask
+# responde 503 y el frontend sigue funcionando sin redaccion.
+LLM_PROVIDER = _env("LLM_PROVIDER", "none").strip().lower() or "none"
 
-# Proveedores que hablan el dialecto de OpenAI. Basta la URL y una clave, asi
-# que anadir uno nuevo es anadir una fila aqui — o poner LLM_BASE_URL a mano.
-OPENAI_COMPATIBLE = {
-    "groq": {
-        "base_url": "https://api.groq.com/openai/v1",
-        # Groq usa identificadores concretos y su catalogo cambia: si da un 404,
-        # `make llm-check` lista los que admite tu clave.
-        "model": "openai/gpt-oss-120b",
-        "key_env": "GROQ_API_KEY",
-    },
-    "openrouter": {
-        "base_url": "https://openrouter.ai/api/v1",
-        # Los modelos ":free" van y vienen y estan compartidos (dan 429 con
-        # facilidad): `make llm-check` lista los que admite tu clave hoy.
-        "model": "nvidia/nemotron-3-super-120b-a12b:free",
-        "key_env": "OPENROUTER_API_KEY",
-    },
-    "cerebras": {
-        "base_url": "https://api.cerebras.ai/v1",
-        # Mismo modelo que sirve Groq: como relevo, responde con el mismo
-        # estilo y calidad que el principal.
-        "model": "gpt-oss-120b",
-        "key_env": "CEREBRAS_API_KEY",
-    },
-    "gemini": {
-        # Google publica un endpoint compatible con OpenAI.
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        # Alias, no version fija: los identificadores con numero desaparecen del
-        # catalogo (gemini-2.0-flash ya no existe) y el alias sobrevive. El
-        # precio es que el modelo puede cambiar por debajo.
-        "model": "gemini-flash-latest",
-        "key_env": "GEMINI_API_KEY",
-    },
-    "mistral": {
-        "base_url": "https://api.mistral.ai/v1",
-        # medium y no small: con los MISMOS fragmentos, small contestaba "no lo
-        # encuentro" donde medium daba la cifra correcta. Es el problema de
-        # disciplina de los modelos pequenios, medido aqui tambien.
-        "model": "mistral-medium-latest",
-        "key_env": "MISTRAL_API_KEY",
-    },
-    "opencode": {
-        # OpenCode Go (suscripcion). La URL es /inference/go, no /zen/v1: esa es
-        # la de pago por uso, que cobra del saldo y no de la suscripcion. Go
-        # exige ademas una sesion estable por conversacion (x-opencode-session)
-        # y un user-agent propio: ver OpenAICompatibleGenerator._headers.
-        "base_url": "https://opencode.ai/inference/go/v1",
-        # Rapido (~2 s) y bueno en castellano. El catalogo de Go cambia:
-        # `make llm-check` lista los que admite tu clave.
-        "model": "deepseek-v4.1-flash",
-        "key_env": "OPENCODE_API_KEY",
-    },
-    # Cualquier otro: se configura LLM_BASE_URL y LLM_API_KEY a mano.
-    "openai_compatible": {"base_url": "", "model": "", "key_env": "LLM_API_KEY"},
-}
+# OpenCode Go (suscripcion). La URL es /inference/go, no /zen/v1: esa es la de
+# pago por uso, que cobra del saldo y no de la suscripcion. Go exige ademas una
+# sesion estable por conversacion (x-opencode-session) y un user-agent propio:
+# ver OpenCodeGenerator._headers.
+OPENCODE_BASE_URL = "https://opencode.ai/inference/go/v1"
+# Rapido (~2 s) y bueno en castellano. El catalogo de Go cambia:
+# `make llm-check` lista los que admite tu clave.
+OPENCODE_DEFAULT_MODEL = "deepseek-v4.1-flash"
 
-_PRESET = OPENAI_COMPATIBLE.get(LLM_PROVIDER, {})
-
-# Modelo por proveedor. Si LLM_MODEL esta vacio se usa el de esta tabla.
-LLM_DEFAULT_MODELS = {"anthropic": "claude-opus-5", "ollama": "qwen3:4b"}
-LLM_MODEL = (
-    _env("LLM_MODEL", "")
-    or LLM_DEFAULT_MODELS.get(LLM_PROVIDER, "")
-    or _PRESET.get("model", "")
-)
-
-# URL y clave del proveedor compatible con OpenAI. LLM_BASE_URL manda sobre el
-# preset, para poder apuntar a cualquier servicio sin tocar codigo.
-LLM_BASE_URL = _env("LLM_BASE_URL", "").rstrip("/") or _PRESET.get("base_url", "")
-# La clave se busca primero en la variable propia del proveedor (GROQ_API_KEY,
-# GEMINI_API_KEY...) y si no, en LLM_API_KEY.
-LLM_API_KEY = _env(_PRESET.get("key_env", "LLM_API_KEY"), "") or _env("LLM_API_KEY", "")
-
-# Cortesia con proveedores que lo piden (OpenRouter lo usa para atribucion).
-LLM_APP_URL = _env("LLM_APP_URL", "https://github.com/local/labrag")
+LLM_MODEL = _env("LLM_MODEL", "") or OPENCODE_DEFAULT_MODEL
+# LLM_BASE_URL solo hace falta para apuntar a otra URL de OpenCode (o a un
+# servidor de pruebas): por defecto, la de Go.
+LLM_BASE_URL = (_env("LLM_BASE_URL", "") or OPENCODE_BASE_URL).rstrip("/")
+LLM_API_KEY = _env("OPENCODE_API_KEY", "")
 
 LLM_MAX_TOKENS = int(_env("LLM_MAX_TOKENS", "2000"))
 
-# Espera maxima por el PRIMER token de un proveedor remoto (y por cada trozo
-# despues). Medido: Gemini tarda 13-17 s desde esta red y a veces no contesta,
-# asi que sin tope una cadena se queda colgada del eslabon lento en vez de
-# pasar al siguiente. No se aplica a Ollama, que en CPU tarda legitimamente
-# mucho mas y tiene su propio tiempo.
+# Espera maxima por el PRIMER token (y por cada trozo despues). Sin tope, un
+# proveedor que no contesta deja la consulta colgada indefinidamente.
 LLM_READ_TIMEOUT = float(_env("LLM_READ_TIMEOUT", "45"))
 
 # Turnos anteriores que se le recuerdan al modelo. Se envian solo la pregunta y
@@ -244,69 +173,3 @@ HISTORY_MAX_TOKENS = int(_env("HISTORY_MAX_TOKENS", "1200"))
 # Cuantos fragmentos se le pasan al modelo. Mas contexto no es mejor: cuesta
 # mas y diluye la atencion sobre el fragmento que de verdad responde.
 LLM_TOP_K = int(_env("LLM_TOP_K", "5"))
-
-# Solo Anthropic. Esfuerzo de razonamiento: "low" sobra para redactar sobre
-# fragmentos ya recuperados.
-LLM_EFFORT = _env("LLM_EFFORT", "low")
-
-# --- resolucion por proveedor ---------------------------------------------
-# Regla unica para las tres piezas (modelo, URL y clave): las variables
-# GLOBALES (LLM_MODEL, LLM_BASE_URL, LLM_API_KEY) solo se aplican cuando hay UN
-# proveedor configurado. Con una cadena serian una trampa: al reordenarla, los
-# valores del primero se le aplicarian al nuevo primero. Un fallo real que costo
-# encontrar: Gemini recibia el modelo y la URL de Groq y respondia 401.
-
-
-def _unico() -> bool:
-    return len(LLM_PROVIDERS) == 1
-
-
-def modelo_de(proveedor: str) -> str:
-    """Modelo de un proveedor concreto de la cadena."""
-    if especifico := _env(f"LLM_MODEL_{proveedor.upper().replace('-', '_')}", ""):
-        return especifico
-    # Se lee del modulo y no del entorno para que sobreescribir la
-    # configuracion en caliente tenga efecto (y para que los tests existan).
-    if _unico() and proveedor == LLM_PROVIDER and LLM_MODEL:
-        return LLM_MODEL
-    return LLM_DEFAULT_MODELS.get(proveedor) or OPENAI_COMPATIBLE.get(
-        proveedor, {}
-    ).get("model", "")
-
-
-def base_url_de(proveedor: str) -> str:
-    """URL del proveedor: la suya, no la del principal."""
-    del_preset = OPENAI_COMPATIBLE.get(proveedor, {}).get("base_url", "")
-    if _unico() and LLM_BASE_URL:
-        return LLM_BASE_URL.rstrip("/")
-    # `openai_compatible` no tiene URL propia: es el hueco para un proveedor no
-    # listado, y ahi LLM_BASE_URL es la unica fuente posible.
-    return (del_preset or LLM_BASE_URL).rstrip("/")
-
-
-def clave_de(proveedor: str) -> str:
-    """Clave del proveedor, de SU variable de entorno."""
-    propia = OPENAI_COMPATIBLE.get(proveedor, {}).get("key_env", "")
-    if propia and (valor := _env(propia, "")):
-        return valor
-    if _unico() and LLM_API_KEY:
-        return LLM_API_KEY
-    return ""
-
-
-# Solo Ollama (el LLM local del NAS).
-OLLAMA_URL = _env("OLLAMA_URL", "http://localhost:11434").rstrip("/")
-
-# Ventana de contexto. Ollama usa 4096 por defecto y TRUNCA EN SILENCIO lo que
-# sobra: con 5 fragmentos de hasta 800 tokens mas el prompt de sistema nos
-# pasamos, y el modelo dejaria de ver los ultimos fragmentos sin avisar.
-OLLAMA_NUM_CTX = int(_env("OLLAMA_NUM_CTX", "8192"))
-
-# Cuanto tiempo mantiene Ollama el modelo en memoria. En un NAS con disco lento
-# recargarlo en cada consulta se nota mucho.
-OLLAMA_KEEP_ALIVE = _env("OLLAMA_KEEP_ALIVE", "30m")
-
-# Modelos como qwen3 razonan por defecto y emiten bloques <think>. En CPU eso
-# es gastar los tokens mas caros en algo que aqui no aporta: los fragmentos ya
-# estan seleccionados. Se desactiva salvo que se pida lo contrario.
-OLLAMA_THINK = _env("OLLAMA_THINK", "false").lower() in ("1", "true", "yes")

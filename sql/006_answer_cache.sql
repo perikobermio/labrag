@@ -1,9 +1,8 @@
 -- Cache de respuestas de la LLM.
 --
 -- Motivo concreto: la URL lleva la pregunta (?q=) para que un resultado sea
--- enlazable, asi que un F5 relanzaba la consulta y gastaba cuota del plan
--- gratuito (8.000 tokens/min en Groq). Con esto, recargar o compartir un
--- enlace es gratis e instantaneo.
+-- enlazable, asi que un F5 relanzaba la consulta y gastaba cuota del
+-- proveedor. Con esto, recargar o compartir un enlace es gratis e instantaneo.
 --
 -- En tabla y no en memoria a proposito: sobrevive a los reinicios de la API y
 -- la comparten todos los procesos, que en un NAS con poca RAM importa.
