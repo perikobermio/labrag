@@ -5,6 +5,8 @@ DOCS_PATH), el nombre del fichero resultante y la fecha del documento. Si
 sube varios, se unen en ese orden en un unico fichero:
 
     PDF + PDF          -> PDF   (pypdf; los escaneados pasan antes por OCR)
+    fotos (+ PDF)      -> PDF   (una pagina por foto; ver ingest/imagenes.py
+                                 y, para el orden, ingest/ordenar.py)
     DOCX + DOCX        -> DOCX  (docxcompose: conserva formato, tablas, imagenes)
     TXT/MD + TXT/MD    -> MD    (concatenados, con el nombre de cada parte)
 
@@ -25,12 +27,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import config, ocr
-from . import loaders
+from . import imagenes, loaders
 from .upload import RejectedUpload
 
 log = logging.getLogger("labrag.incorporar")
 
-FAMILIAS = {".pdf": "pdf", ".docx": "docx", ".txt": "texto", ".md": "texto"}
+FAMILIAS = {
+    ".pdf": "pdf", ".docx": "docx", ".txt": "texto", ".md": "texto",
+    # Una foto es una pagina escaneada: se une con PDFs y acaba en PDF.
+    **{ext: "pdf" for ext in imagenes.EXTENSIONES},
+}
 EXTENSION_DE = {"pdf": ".pdf", "docx": ".docx", "texto": ".md"}
 
 # Lo que un sistema de ficheros (o un recurso compartido SMB del NAS) no admite
@@ -44,6 +50,7 @@ class Parte:
 
     nombre: str
     ruta: Path
+    giro: int = 0  # solo fotos: grados en sentido horario para enderezarla
 
     @property
     def extension(self) -> str:
@@ -91,8 +98,8 @@ def familia(partes: list[Parte]) -> str:
     if len(familias) > 1:
         raise RejectedUpload(
             "ezin dira mota desberdinetako fitxategiak batu "
-            f"({', '.join(sorted(familias))}): batu PDFak bakarrik, DOCXak bakarrik "
-            "edo TXT/MDak bakarrik"
+            f"({', '.join(sorted(familias))}): batu PDFak eta irudiak, DOCXak "
+            "bakarrik edo TXT/MDak bakarrik"
         )
     return familias.pop()
 
@@ -103,13 +110,28 @@ def familia(partes: list[Parte]) -> str:
 def _unir_pdf(partes: list[Parte], salida: Path) -> None:
     from pypdf import PdfWriter
 
+    if all(imagenes.es_imagen(p.nombre) for p in partes):
+        # Solo fotos: un PDF sin capa de texto, y el OCR lo hace el loader de
+        # una sola pasada sobre el documento entero.
+        imagenes.unir_en_pdf([p.ruta for p in partes], salida, [p.giro for p in partes])
+        return
+
     escritor = PdfWriter()
     ocr_temporales: list[Path] = []
+    convertidas = Path(tempfile.mkdtemp(prefix="labrag-img-"))
     try:
+        # Mezcla de PDFs y fotos: cada foto pasa a ser un PDF de una pagina, y
+        # como es un escaneo recibe OCR antes de unirse (ver _anadir_pdfs).
+        partes = [
+            Parte(p.nombre, imagenes.a_pdf(p.ruta, convertidas / f"{i:04d}.pdf", p.giro))
+            if imagenes.es_imagen(p.nombre) else p
+            for i, p in enumerate(partes)
+        ]
         _anadir_pdfs(partes, escritor, ocr_temporales)
         with salida.open("wb") as fh:
             escritor.write(fh)
     finally:
+        shutil.rmtree(convertidas, ignore_errors=True)
         for t in ocr_temporales:
             shutil.rmtree(t.parent, ignore_errors=True)
 
@@ -180,7 +202,7 @@ def componer(partes: list[Parte], nombre: str, carpeta: str | None) -> Path:
     temporal = Path(tempfile.mkdtemp(prefix="labrag-union-"))
     try:
         resultado = temporal / destino.name
-        if len(partes) == 1:
+        if len(partes) == 1 and not imagenes.es_imagen(partes[0].nombre):
             # Uno solo: se guarda tal cual, sin reescribirlo. Si el nombre
             # elegido cambia la extension (.txt -> .md), da igual: es texto.
             shutil.copyfile(partes[0].ruta, resultado)

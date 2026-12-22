@@ -35,12 +35,13 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 
 from pydantic import BaseModel, Field
 
 from . import cache, config, db, embeddings, followup, generation, ocr
-from .ingest import incorporar, loaders, scan, upload
+from .ingest import imagenes, incorporar, loaders, ordenar, scan, upload
 from .ingest.pipeline import ingest_file
 from .retrieval.base import Hit
 from .retrieval.hybrid import HybridRetriever
@@ -203,12 +204,73 @@ async def ingest(
     return {"results": resultados, "pending_vectors": pendientes}
 
 
+async def _guardar_subidas(
+    files: list[UploadFile], temporal: Path
+) -> list[incorporar.Parte]:
+    """Guarda las subidas en `temporal`, a trozos y con el limite de tamano."""
+    limite = config.MAX_UPLOAD_MB * 1024 * 1024
+    partes = []
+    for i, subido in enumerate(files):
+        nombre = Path(subido.filename or f"parte-{i + 1}").name
+        ruta = temporal / f"{i:03d}{Path(nombre).suffix.lower()}"
+        tamano = 0
+        with ruta.open("wb") as fh:
+            # A trozos: un fichero de 100 MB no tiene por que caber en RAM.
+            while trozo := await subido.read(1 << 20):
+                tamano += len(trozo)
+                if tamano > limite:
+                    raise HTTPException(
+                        413, f"{nombre} fitxategiak {config.MAX_UPLOAD_MB} MB-ko muga gainditzen du"
+                    )
+                fh.write(trozo)
+        if not tamano:
+            raise HTTPException(422, f"{nombre}: fitxategi hutsa")
+        partes.append(incorporar.Parte(nombre=nombre, ruta=ruta))
+    return partes
+
+
+@app.post("/incorporate/order")
+async def ordenar_fotos(
+    files: list[UploadFile] = File(..., description="fotos de las paginas, en cualquier orden"),
+    ai: bool = Query(True, description="usar la IA para las paginas sin numero"),
+) -> dict:
+    """Propone el orden de las paginas de un documento fotografiado.
+
+    No guarda nada: devuelve el orden (con `index` = posicion en la subida), el
+    motivo de cada posicion y una miniatura. La interfaz lo ensena, la persona
+    lo corrige y despues sube las fotos en ese orden a /incorporate.
+    Ver `ingest/ordenar.py`.
+    """
+    temporal = Path(tempfile.mkdtemp(prefix="labrag-orden-"))
+    try:
+        partes = await _guardar_subidas(files, temporal)
+        noimagen = [p.nombre for p in partes if not imagenes.es_imagen(p.nombre)]
+        if noimagen:
+            raise HTTPException(
+                422, f"irudiak bakarrik ordena daitezke; hauek ez dira: {', '.join(noimagen)}"
+            )
+        fotos = [
+            ordenar.Foto(indice=i, nombre=p.nombre, ruta=p.ruta)
+            for i, p in enumerate(partes)
+        ]
+        try:
+            # OCR de cada foto: segundos por foto, fuera del bucle de eventos.
+            return await run_in_threadpool(ordenar.proponer, fotos, ai)
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc))
+    finally:
+        shutil.rmtree(temporal, ignore_errors=True)
+
+
 @app.post("/incorporate", status_code=201)
 async def incorporar_documento(
     tareas: BackgroundTasks,
     files: list[UploadFile] = File(..., description="uno o varios; se unen en este orden"),
     folder: str = Form("", description="carpeta de destino dentro de DOCS_PATH; '' = raiz"),
     name: str = Form(..., description="nombre del fichero resultante, sin extension"),
+    rotations: str = Form(
+        "", description="JSON: grados (horario) para enderezar cada fichero, en el orden de files"
+    ),
     conn: psycopg.Connection = Depends(get_conn),
 ) -> dict:
     """Une los ficheros en UN documento, lo guarda donde se indique y lo ingiere.
@@ -219,27 +281,16 @@ async def incorporar_documento(
     La lectura, el OCR y el troceado son los del escaneo (`ingest_file`); la
     vectorizacion va en segundo plano. Ver `ingest/incorporar.py`.
     """
-    limite = config.MAX_UPLOAD_MB * 1024 * 1024
     temporal = Path(tempfile.mkdtemp(prefix="labrag-subida-"))
     try:
-        partes = []
-        for i, subido in enumerate(files):
-            nombre = Path(subido.filename or f"parte-{i + 1}").name
-            ruta = temporal / f"{i:03d}{Path(nombre).suffix.lower()}"
-            tamano = 0
-            with ruta.open("wb") as fh:
-                # A trozos: un fichero de 100 MB no tiene por que caber en RAM.
-                while trozo := await subido.read(1 << 20):
-                    tamano += len(trozo)
-                    if tamano > limite:
-                        raise HTTPException(
-                            413, f"{nombre} fitxategiak {config.MAX_UPLOAD_MB} MB-ko muga gainditzen du"
-                        )
-                    fh.write(trozo)
-            if not tamano:
-                raise HTTPException(422, f"{nombre}: fitxategi hutsa")
-            partes.append(incorporar.Parte(nombre=nombre, ruta=ruta))
-
+        partes = await _guardar_subidas(files, temporal)
+        try:
+            giros = json.loads(rotations) if rotations.strip() else []
+        except ValueError:
+            raise HTTPException(422, "rotations ez da JSON zerrenda bat")
+        for parte, giro in zip(partes, giros if isinstance(giros, list) else []):
+            if isinstance(giro, int) and giro % 90 == 0:
+                parte.giro = giro % 360
         try:
             destino = incorporar.componer(partes, name, folder)
         except upload.RejectedUpload as exc:

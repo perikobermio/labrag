@@ -145,6 +145,40 @@ class OpenCodeGenerator:
                 f"OpenCode no contesto en {config.LLM_READ_TIMEOUT:.0f} s"
             ) from exc
 
+    def completar(
+        self, mensajes: list[dict], sesion: str, max_tokens: int = 500
+    ) -> str:
+        """Una peticion suelta, sin streaming, para tareas internas (p. ej.
+        ordenar las fotos de un acta). No pasa por el prompt de consulta."""
+        cuerpo = {
+            "model": self.model,
+            "stream": False,
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "messages": mensajes,
+        }
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(config.LLM_READ_TIMEOUT, connect=15.0)
+            ) as cliente:
+                res = cliente.post(
+                    f"{self.base_url}/chat/completions",
+                    json=cuerpo,
+                    headers=self._headers(sesion),
+                )
+        except httpx.ConnectError as exc:
+            raise ConnectionError(explicar_conexion(exc)) from exc
+        except httpx.ReadTimeout as exc:
+            raise TimeoutError(
+                f"OpenCode no contesto en {config.LLM_READ_TIMEOUT:.0f} s"
+            ) from exc
+        if res.status_code >= 400:
+            raise httpx.HTTPStatusError(
+                self._explicar(res), request=res.request, response=res
+            )
+        opciones = res.json().get("choices") or [{}]
+        return (opciones[0].get("message") or {}).get("content") or ""
+
     def _leer_sse(self, res: httpx.Response) -> Iterator[str]:
         for linea in res.iter_lines():
             if not linea.startswith("data: "):

@@ -13,12 +13,12 @@ import shutil
 from pathlib import Path
 
 from .. import config, ocr
-from . import fechas
+from . import fechas, imagenes
 from ..models import LoadedDocument, Page
 
 log = logging.getLogger(__name__)
 
-SUPPORTED = {".pdf", ".docx", ".txt", ".md"}
+SUPPORTED = {".pdf", ".docx", ".txt", ".md"} | imagenes.EXTENSIONES
 
 # Por debajo de esta media de caracteres por pagina damos por hecho que el PDF
 # es un escaneo sin capa de texto: haria falta OCR, que no es de esta fase.
@@ -146,7 +146,24 @@ def _load_text(path: Path) -> tuple[list[Page], dict]:
     return pages, {"paginated": False}
 
 
+def _load_imagen(path: Path) -> tuple[list[Page], dict]:
+    """Una foto suelta: se convierte en un PDF de una pagina y se lee como un
+    escaneo (OCR incluido). El fichero original no se toca."""
+    import tempfile
+
+    temporal = Path(tempfile.mkdtemp(prefix="labrag-foto-"))
+    try:
+        pdf = imagenes.a_pdf(path, temporal / f"{path.stem}.pdf")
+        pages, meta = _load_pdf(pdf)
+    finally:
+        shutil.rmtree(temporal, ignore_errors=True)
+    meta["from_image"] = True
+    meta.pop("pdf_title", None)
+    return pages, meta
+
+
 _LOADERS = {
+    **{ext: _load_imagen for ext in imagenes.EXTENSIONES},
     ".pdf": _load_pdf,
     ".docx": _load_docx,
     ".txt": _load_text,
@@ -164,7 +181,7 @@ def load(path: Path, doc_type: str | None = None) -> LoadedDocument:
         raise EmptyDocument(f"{path.name}: sin texto extraible")
 
     chars = sum(len(p.content) for p in pages)
-    if ext == ".pdf" and not meta.get("ocr") and chars / len(pages) < MIN_CHARS_PER_PAGE:
+    if (ext == ".pdf" or meta.get("from_image")) and not meta.get("ocr") and chars / len(pages) < MIN_CHARS_PER_PAGE:
         log.warning(
             "%s: solo %.0f caracteres por pagina despues de intentarlo todo",
             path.name,

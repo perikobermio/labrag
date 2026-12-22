@@ -111,6 +111,13 @@ def del_nombre(nombre: str) -> dt.date | None:
 def de_metadatos(path: Path) -> dt.date | None:
     ext = path.suffix.lower()
     try:
+        from . import imagenes
+
+        if imagenes.es_imagen(path):
+            # La fecha en que se hizo la foto: para un acta fotografiada el
+            # mismo dia de la reunion, es la del documento.
+            tomada = imagenes.fecha_toma(path)
+            return tomada.date() if tomada else None
         if ext == ".pdf":
             from pypdf import PdfReader
 
