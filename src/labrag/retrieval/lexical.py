@@ -29,6 +29,7 @@ la razon de medir el recall de esta fase antes (FASE 5).
 from __future__ import annotations
 
 import logging
+import math
 import re
 from pathlib import Path
 from urllib.parse import quote
@@ -37,7 +38,7 @@ from urllib.request import pathname2url
 import psycopg
 
 from .. import config
-from .base import Hit
+from .base import Hit, reservar_documentos_ausentes
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ class LexicalRetriever:
 
     def __init__(self, conn: psycopg.Connection):
         self.conn = conn
+        self.ultimos_raros: list[Hit] = []
 
     def search(
         self,
@@ -105,10 +107,16 @@ class LexicalRetriever:
         amplio = params | {"k": max(k * 3, 10)}
         estrictos = self._tsquery(amplio)
         amplios = self._tsquery_or(amplio)
-        fusionados = self._rrf(estrictos, amplios, k)
+        raros = self._raros(amplio)
+        # La busqueda hibrida los usa como lista propia: dentro de la fusion
+        # lexica pesan poco frente a fragmentos que salen en las dos pasadas.
+        self.ultimos_raros = raros
+        fusionados = self._rrf(estrictos, amplios, *([raros] * self.peso_raros), k)
         if fusionados:
-            return fusionados
-        return self._trigram(params)
+            return reservar_documentos_ausentes(fusionados, raros, k)
+        # Sin coincidencias: primero trigramas (erratas), y si tampoco, los
+        # prefijos de los terminos raros (flexion, euskera).
+        return self._trigram(params) or raros[:k]
 
     # Constante habitual de RRF: amortigua la diferencia entre los primeros
     # puestos, que en listas cortas seria desproporcionada.
@@ -198,6 +206,99 @@ class LexicalRetriever:
         if rows:
             log.info("'%s': sin coincidencia AND, se usa OR", params["q"])
         return [self._hit(r, "tsquery_or") for r in rows]
+
+    # Un termino es "raro" si aparece en menos de este porcentaje de fragmentos
+    # (o en muy pocos, para corpus pequenos).
+    raro_proporcion = 0.02
+    # La lista de raros NO entra en la fusion lexica: medido sobre el set de
+    # evaluacion, meterla desordena la lista lexica y la hibrida empeora. Se
+    # usa como lista aparte en la hibrida y para reservar sitio (ver
+    # base.reservar_documentos_ausentes).
+    peso_raros = 0
+    raro_minimo = 3
+    # Raiz minima para buscar por prefijo: con menos, "año:*" o "dia:*"
+    # arrastran medio corpus.
+    raiz_minima = 5
+
+    def _raices(self, consulta: str) -> list[str]:
+        """Prefijos de las palabras de la consulta, tolerantes a la flexion.
+
+        El indice reduce las palabras con reglas del castellano, y eso deja
+        fuera el euskera y las variantes: caso real, un acta en euskera habla
+        de "urte sabatikoa" (indexado 'sabatiko') y la pregunta "año sabatiko"
+        busca 'sabatik' y "año sabático" busca 'sabat': ninguna coincide. Se
+        recorta cada raiz a un prefijo comun ('sabat') y se busca 'sabat:*'.
+        """
+        palabras = {p.lower() for p in self._PALABRA.findall(consulta) if len(p) >= 4}
+        prefijos = set()
+        for palabra in palabras:
+            fila = self.conn.execute(
+                "SELECT array_to_string(tsvector_to_array(to_tsvector('spanish', %s)), ' ') AS r",
+                (palabra,),
+            ).fetchone()
+            raiz = (fila["r"] or "").split(" ")[0]
+            if len(raiz) < self.raiz_minima or not raiz.isalnum():
+                continue  # vacia (palabra comun) o demasiado corta
+            prefijos.add(raiz[: max(self.raiz_minima, len(raiz) - 3)])
+        return sorted(prefijos)
+
+    def _raros(self, params: dict) -> list[Hit]:
+        """Fragmentos con los terminos POCO FRECUENTES de la pregunta.
+
+        `ts_rank_cd` no sabe lo que es raro: "propuesta" y "año" (cientos de
+        fragmentos en un convenio) pesan lo mismo que "sabatico" (cinco), y en
+        un corpus con un documento enorme este copa los resultados. Aqui se
+        quedan solo los terminos raros, por prefijo, y se ordena por su rareza
+        (idf): el que comparte el termino mas raro va primero.
+        """
+        prefijos = self._raices(params["q"])
+        if not prefijos:
+            return []
+        total = self.conn.execute("SELECT count(*) AS n FROM chunks").fetchone()["n"] or 1
+        frecuencias = {}
+        for p in prefijos:
+            frecuencias[p] = self.conn.execute(
+                "SELECT count(*) AS n FROM chunks WHERE tsv @@ to_tsquery('simple', %s)",
+                (f"{p}:*",),
+            ).fetchone()["n"]
+        tope = max(self.raro_minimo, self.raro_proporcion * total)
+        raros = {p: math.log(total / n) for p, n in frecuencias.items() if 0 < n <= tope}
+        if not raros:
+            return []
+
+        consulta = " | ".join(f"{p}:*" for p in raros)
+        puntos = " + ".join(
+            f"CASE WHEN c.tsv @@ to_tsquery('simple', %(r{i})s) THEN %(idf{i})s ELSE 0 END"
+            for i in range(len(raros))
+        )
+        extra = {"q_raros": consulta}
+        for i, (p, idf) in enumerate(raros.items()):
+            extra[f"r{i}"] = f"{p}:*"
+            extra[f"idf{i}"] = idf
+        sql = (
+            _SELECT
+            + """
+               ts_headline('simple', c.content,
+                           to_tsquery('simple', %(q_raros)s),
+                           'MaxWords=45, MinWords=20, ShortWord=3,'
+                           'StartSel=' || %(start_sel)s || ','
+                           'StopSel='  || %(stop_sel)s  || ', MaxFragments=2,'
+                           'FragmentDelimiter= … ') AS snippet,
+               ("""
+            + puntos
+            + """) AS score
+          FROM chunks c
+          JOIN documents d ON d.id = c.document_id
+         WHERE c.tsv @@ to_tsquery('simple', %(q_raros)s)
+        """
+            + _WHERE_COMUN
+            + " ORDER BY score DESC, ts_rank_cd(c.tsv, to_tsquery('simple', %(q_raros)s)) DESC,"
+              " c.id LIMIT %(k)s"
+        )
+        rows = list(self.conn.execute(sql, params | extra))
+        if rows:
+            log.info("'%s': terminos raros %s", params["q"], sorted(raros))
+        return [self._hit(r, "raros") for r in rows]
 
     def _trigram(self, params: dict) -> list[Hit]:
         params = params | {"threshold": self.trigram_threshold}

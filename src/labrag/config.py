@@ -128,6 +128,9 @@ EMBED_BATCH = int(_env("EMBED_BATCH", "32"))
 # set de evaluacion de la FASE 5 es lo que debe decidir si conviene desnivelar.
 HYBRID_WEIGHT_LEXICAL = float(_env("HYBRID_WEIGHT_LEXICAL", "1.0"))
 HYBRID_WEIGHT_VECTOR = float(_env("HYBRID_WEIGHT_VECTOR", "1.0"))
+# Peso de la lista de terminos poco frecuentes (ver LexicalRetriever._raros).
+# 0 la desactiva.
+HYBRID_WEIGHT_RARE = float(_env("HYBRID_WEIGHT_RARE", "0.5"))
 # Plazas reservadas: cuantos de los primeros puestos de CADA pasada entran
 # siempre en el resultado, pase lo que pase con la fusion. Sin esto, un
 # fragmento que una pasada pone primera puede caerse del top-k porque los

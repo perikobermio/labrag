@@ -297,16 +297,24 @@ def preguntar_ia(fotos: list[Foto]) -> list[int]:
 
     generador = get_generator()
     datos = json.dumps([_resumen_para_ia(f) for f in fotos], ensure_ascii=False)
-    respuesta = generador.completar(
-        [
-            {"role": "system", "content": _PROMPT_IA},
-            {"role": "user", "content": datos},
-        ],
-        sesion="labrag-orden-" + hashlib.sha256(datos.encode()).hexdigest()[:20],
-        # El modelo razona antes de contestar y el razonamiento gasta de aqui:
-        # con 400 se quedaba sin presupuesto y devolvia una respuesta vacia.
-        max_tokens=4000,
-    )
+    mensajes = [
+        {"role": "system", "content": _PROMPT_IA},
+        {"role": "user", "content": datos},
+    ]
+    sesion = "labrag-orden-" + hashlib.sha256(datos.encode()).hexdigest()[:20]
+    # El modelo razona antes de contestar y el razonamiento sale de max_tokens.
+    # Sin limitarlo, con 6 fotos gastaba los 4.000 tokens pensando y la
+    # respuesta llegaba vacia (visto en produccion). Con esfuerzo bajo usa unos
+    # cientos; si aun asi no contesta, segundo intento sin razonamiento.
+    try:
+        respuesta = generador.completar(
+            mensajes, sesion, max_tokens=8000, extra={"reasoning_effort": "low"}
+        )
+    except ValueError as exc:
+        log.warning("orden por IA: %s; se reintenta sin razonamiento", exc)
+        respuesta = generador.completar(
+            mensajes, sesion, max_tokens=2000, extra={"thinking": {"type": "disabled"}}
+        )
     m = re.search(r"\{.*\}", respuesta, re.S)
     if not m:
         raise ValueError(f"la IA no devolvio JSON: {respuesta[:120]!r}")

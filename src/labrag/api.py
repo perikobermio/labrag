@@ -35,12 +35,11 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 
 from pydantic import BaseModel, Field
 
-from . import cache, config, db, embeddings, followup, generation, ocr
+from . import cache, config, db, embeddings, followup, generation, ocr, trabajos
 from .ingest import imagenes, incorporar, loaders, ordenar, scan, upload
 from .ingest.pipeline import ingest_file
 from .retrieval.base import Hit
@@ -229,17 +228,36 @@ async def _guardar_subidas(
     return partes
 
 
-@app.post("/incorporate/order")
+def _en_segundo_plano(trabajo: trabajos.Trabajo) -> dict:
+    """Respuesta 202 de un trabajo lanzado: la web consulta GET /jobs/{id}."""
+    return {"job": trabajo.id, "status": trabajo.estado, "poll": f"jobs/{trabajo.id}"}
+
+
+@app.get("/jobs/{job_id}")
+def estado_trabajo(job_id: str) -> dict:
+    """Estado de un trabajo largo (incorporar, ordenar fotos).
+
+    `status`: running | done | error. Con done, `result` es lo que habria
+    devuelto la peticion sincrona; con error, `http_status` y `detail`.
+    """
+    trabajo = trabajos.obtener(job_id)
+    if not trabajo:
+        raise HTTPException(404, "ez da lan hori aurkitu (zerbitzaria berrabiarazi da?)")
+    return trabajo.publico()
+
+
+@app.post("/incorporate/order", status_code=202)
 async def ordenar_fotos(
     files: list[UploadFile] = File(..., description="fotos de las paginas, en cualquier orden"),
     ai: bool = Query(True, description="usar la IA para las paginas sin numero"),
 ) -> dict:
     """Propone el orden de las paginas de un documento fotografiado.
 
-    No guarda nada: devuelve el orden (con `index` = posicion en la subida), el
-    motivo de cada posicion y una miniatura. La interfaz lo ensena, la persona
-    lo corrige y despues sube las fotos en ese orden a /incorporate.
-    Ver `ingest/ordenar.py`.
+    No guarda nada. Responde 202 con un trabajo: el OCR de cada foto son
+    segundos, y con muchas fotos la peticion pasaria del minuto que aguantan
+    algunos proxies. El resultado (en GET /jobs/{id}) es el orden, con
+    `index` = posicion en la subida, el motivo de cada posicion y una
+    miniatura. Ver `ingest/ordenar.py`.
     """
     temporal = Path(tempfile.mkdtemp(prefix="labrag-orden-"))
     try:
@@ -249,37 +267,44 @@ async def ordenar_fotos(
             raise HTTPException(
                 422, f"irudiak bakarrik ordena daitezke; hauek ez dira: {', '.join(noimagen)}"
             )
-        fotos = [
-            ordenar.Foto(indice=i, nombre=p.nombre, ruta=p.ruta)
-            for i, p in enumerate(partes)
-        ]
-        try:
-            # OCR de cada foto: segundos por foto, fuera del bucle de eventos.
-            return await run_in_threadpool(ordenar.proponer, fotos, ai)
-        except RuntimeError as exc:
-            raise HTTPException(503, str(exc))
-    finally:
+    except BaseException:
         shutil.rmtree(temporal, ignore_errors=True)
+        raise
+
+    fotos = [ordenar.Foto(indice=i, nombre=p.nombre, ruta=p.ruta) for i, p in enumerate(partes)]
+
+    def trabajo(t: trabajos.Trabajo) -> dict:
+        t.fase = "irakurtzen"
+        try:
+            return ordenar.proponer(fotos, ai)
+        except RuntimeError as exc:
+            raise trabajos.FalloTrabajo(503, str(exc))
+        finally:
+            shutil.rmtree(temporal, ignore_errors=True)
+
+    return _en_segundo_plano(trabajos.lanzar("orden", trabajo))
 
 
-@app.post("/incorporate", status_code=201)
+@app.post("/incorporate", status_code=202)
 async def incorporar_documento(
-    tareas: BackgroundTasks,
     files: list[UploadFile] = File(..., description="uno o varios; se unen en este orden"),
     folder: str = Form("", description="carpeta de destino dentro de DOCS_PATH; '' = raiz"),
     name: str = Form(..., description="nombre del fichero resultante, sin extension"),
     rotations: str = Form(
         "", description="JSON: grados (horario) para enderezar cada fichero, en el orden de files"
     ),
-    conn: psycopg.Connection = Depends(get_conn),
 ) -> dict:
     """Une los ficheros en UN documento, lo guarda donde se indique y lo ingiere.
 
+    Lo que se puede comprobar al momento (tipos, carpeta, nombre, que no
+    exista) se comprueba aqui y falla con 422. Lo que tarda (unir, OCR,
+    troceado) va en un trabajo: responde 202 y el resultado se consulta en
+    GET /jobs/{id}. Visto en produccion: con el OCR dentro de la peticion, un
+    proxy corto la conexion al minuto aunque el documento se indexo bien.
+
     La fecha del documento no se pide: se saca del propio documento (ver
     `ingest/fechas.py`) y se puede corregir despues con PATCH /documents/{id}.
-
-    La lectura, el OCR y el troceado son los del escaneo (`ingest_file`); la
-    vectorizacion va en segundo plano. Ver `ingest/incorporar.py`.
+    La vectorizacion va despues, tambien en segundo plano.
     """
     temporal = Path(tempfile.mkdtemp(prefix="labrag-subida-"))
     try:
@@ -292,16 +317,40 @@ async def incorporar_documento(
             if isinstance(giro, int) and giro % 90 == 0:
                 parte.giro = giro % 360
         try:
-            destino = incorporar.componer(partes, name, folder)
+            incorporar.destino_de(partes, name, folder)
         except upload.RejectedUpload as exc:
             raise HTTPException(422, str(exc))
-        except Exception as exc:
-            # Un PDF corrupto hace fallar a pypdf con cualquier excepcion.
-            log.warning("no se pudo componer %s: %s", name, exc)
-            raise HTTPException(422, f"ezin izan dira fitxategiak batu: {exc}")
-    finally:
+    except BaseException:
         shutil.rmtree(temporal, ignore_errors=True)
+        raise
 
+    def trabajo(t: trabajos.Trabajo) -> dict:
+        try:
+            t.fase = "batzen"
+            try:
+                destino = incorporar.componer(partes, name, folder)
+            except upload.RejectedUpload as exc:
+                raise trabajos.FalloTrabajo(422, str(exc))
+            except Exception as exc:
+                # Un PDF corrupto hace fallar a pypdf con cualquier excepcion.
+                log.warning("no se pudo componer %s: %s", name, exc)
+                raise trabajos.FalloTrabajo(422, f"ezin izan dira fitxategiak batu: {exc}")
+        finally:
+            shutil.rmtree(temporal, ignore_errors=True)
+
+        t.fase = "indexatzen"
+        with db.pool().connection() as conn:
+            resultado = _ingerir_incorporado(conn, destino)
+        if resultado["status"] != "skipped":
+            t.fase = "bektorizatzen"
+            # Ya con la respuesta lista: la vectorizacion no hace esperar.
+            threading.Thread(target=vectorizar_pendientes, daemon=True).start()
+        return resultado
+
+    return _en_segundo_plano(trabajos.lanzar("incorporar", trabajo, exito=201))
+
+
+def _ingerir_incorporado(conn: psycopg.Connection, destino: Path) -> dict:
     estado = ingest_file(
         conn,
         destino,
@@ -312,7 +361,7 @@ async def incorporar_documento(
     relativa = config.ruta_guardada(destino)
     if estado == "failed":
         destino.unlink(missing_ok=True)
-        raise HTTPException(
+        raise trabajos.FalloTrabajo(
             422, "ezin izan da dokumentuko testua atera (eskaneatua eta OCRrik gabe?)"
         )
     if estado == "skipped":
@@ -328,8 +377,6 @@ async def incorporar_documento(
             "path": relativa,
             "detail": f"eduki hori lehendik dago hemen: {donde}",
         }
-
-    tareas.add_task(vectorizar_pendientes)
     doc = conn.execute(
         "SELECT id, title, page_count, document_date, ingested_at, "
         "meta->>'date_source' AS date_source, "
@@ -433,6 +480,9 @@ def search(
     doc_type: str | None = Query(None, description="convenio, manual..."),
     retriever: str = Query(DEFAULT_RETRIEVER),
     include_superseded: bool = Query(False),
+    documents: list[int] | None = Query(
+        None, description="buscar solo en estos documentos (repetible: ?documents=3&documents=7)"
+    ),
     conn: psycopg.Connection = Depends(get_conn),
 ) -> dict:
     if retriever not in RETRIEVERS:
@@ -440,7 +490,8 @@ def search(
             400, f"retriever desconocido: {retriever}; hay {sorted(RETRIEVERS)}"
         )
     hits: list[Hit] = _recuperar(
-        conn, q, k, doc_type, retriever, include_superseded=include_superseded
+        conn, q, k, doc_type, retriever, include_superseded=include_superseded,
+        documents=documents or None,
     )
     log.info("q=%r retriever=%s resultados=%s", q, retriever, len(hits))
     return {
@@ -449,6 +500,18 @@ def search(
         "answer": None,  # FASE 7
         "chunks": [h.to_dict() | {"citation": h.citation} for h in hits],
     }
+
+
+def _intercalar(primeros: list[Hit], segundos: list[Hit], k: int) -> list[Hit]:
+    """Mezcla dos listas de resultados alternando, sin repetir fragmentos."""
+    salida: list[Hit] = []
+    vistos: set[int] = set()
+    for par in zip(primeros + [None] * len(segundos), segundos + [None] * len(primeros)):
+        for hit in par:
+            if hit is not None and hit.chunk_id not in vistos and len(salida) < k:
+                vistos.add(hit.chunk_id)
+                salida.append(hit)
+    return salida
 
 
 def _recuperar(
@@ -500,6 +563,11 @@ def ask(
     retriever: str = Query(DEFAULT_RETRIEVER),
     stream: bool = Query(True, description="respuesta incremental por SSE"),
     nocache: bool = Query(False, description="ignora la caché y regenera"),
+    documents: list[int] | None = Query(
+        None,
+        description="preguntar solo a estos documentos (repetible). Los elige la "
+        "persona en la interfaz y mandan sobre la acotacion automatica",
+    ),
     conversacion: Conversacion | None = None,
     conn: psycopg.Connection = Depends(get_conn),
 ):
@@ -531,6 +599,9 @@ def ask(
     documentos = None
     if conversacion and conversacion.history and followup.solo_sobre_lo_anterior(q):
         documentos = conversacion.history[-1].docs or None
+    if documents:
+        # Elegidos a mano en la interfaz ("galdetu dokumentu honi"): mandan.
+        documentos = sorted(set(documents))
 
     # Cache: la URL lleva la pregunta, asi que un F5 relanzaba la consulta y
     # gastaba cuota. La clave incluye el estado del corpus, de modo que al
@@ -549,6 +620,15 @@ def ask(
         return _sse(iter(()), cuerpo) if stream else cuerpo
 
     hits = _recuperar(conn, consulta, tope, doc_type, retriever, documents=documentos)
+    if consulta != q and followup.aporta_terminos(q):
+        # Seguimiento que trae un tema PROPIO ("y alguna propuesta de año
+        # sabático?"): buscar solo la consulta ampliada dejaba fuera el tema
+        # nuevo, porque las palabras de la pregunta anterior (de un convenio
+        # de miles de fragmentos) copaban los puestos. Caso real: un documento
+        # recien subido sobre el año sabatico no salia. Se busca tambien la
+        # pregunta tal cual y se intercalan, empezando por ella.
+        propios = _recuperar(conn, q, tope, doc_type, retriever, documents=documentos)
+        hits = _intercalar(propios, hits, tope)
 
     if not hits:
         # Sin fragmentos no se llama al modelo: no hay nada sobre lo que

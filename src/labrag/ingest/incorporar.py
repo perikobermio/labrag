@@ -186,6 +186,18 @@ def _unir_texto(partes: list[Parte], salida: Path) -> None:
     salida.write_text("\n\n".join(trozos) + "\n", encoding="utf-8")
 
 
+def destino_de(partes: list[Parte], nombre: str, carpeta: str | None) -> Path:
+    """Ruta final, validando todo lo que se puede validar sin unir nada:
+    tipos, carpeta, nombre y que no pise un fichero existente."""
+    tipo = familia(partes)
+    destino = carpeta_destino(carpeta) / (nombre_limpio(nombre) + EXTENSION_DE[tipo])
+    if destino.exists():
+        raise RejectedUpload(
+            f"{destino.name} badago karpeta horretan: aukeratu beste izen bat"
+        )
+    return destino
+
+
 def componer(partes: list[Parte], nombre: str, carpeta: str | None) -> Path:
     """Une las partes y deja el resultado en su sitio dentro de DOCS_PATH.
 
@@ -193,11 +205,7 @@ def componer(partes: list[Parte], nombre: str, carpeta: str | None) -> Path:
     camino de lectura/OCR/troceado sea exactamente el del escaneo.
     """
     tipo = familia(partes)
-    destino = carpeta_destino(carpeta) / (nombre_limpio(nombre) + EXTENSION_DE[tipo])
-    if destino.exists():
-        raise RejectedUpload(
-            f"{destino.name} badago karpeta horretan: aukeratu beste izen bat"
-        )
+    destino = destino_de(partes, nombre, carpeta)
 
     temporal = Path(tempfile.mkdtemp(prefix="labrag-union-"))
     try:

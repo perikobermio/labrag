@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
 from pypdf import PdfReader
 
+from esperar_trabajo import ClienteQueEspera
 from labrag import api, config, db, ocr
 from labrag.ingest import imagenes, incorporar, loaders, ordenar
 
@@ -159,8 +160,10 @@ def test_la_respuesta_de_la_ia_se_valida(monkeypatch):
         def __init__(self, texto):
             self.texto = texto
 
-        def completar(self, mensajes, sesion, max_tokens):
+        def completar(self, mensajes, sesion, max_tokens, extra=None):
             assert "a.jpg" in mensajes[1]["content"], "la IA recibe el nombre y el texto"
+            if not self.texto:
+                raise ValueError("respuesta vacia (finish_reason=length)")
             return self.texto
 
     from labrag import generation
@@ -171,9 +174,28 @@ def test_la_respuesta_de_la_ia_se_valida(monkeypatch):
     monkeypatch.setattr(generation, "get_generator", lambda: Gen('{"orden": [1, 1]}'))
     with pytest.raises(ValueError, match="incompleto o repetido"):
         ordenar.preguntar_ia(fotos)
-    monkeypatch.setattr(generation, "get_generator", lambda: Gen(""))
+    monkeypatch.setattr(generation, "get_generator", lambda: Gen("no se"))
     with pytest.raises(ValueError, match="JSON"):
         ordenar.preguntar_ia(fotos)
+
+
+def test_si_la_ia_se_queda_razonando_reintenta_sin_razonamiento(monkeypatch):
+    """Visto en produccion: el modelo gastaba todo max_tokens pensando y la
+    respuesta llegaba vacia."""
+    from labrag import generation
+
+    llamadas = []
+
+    class Gen:
+        def completar(self, mensajes, sesion, max_tokens, extra=None):
+            llamadas.append(extra)
+            if extra.get("reasoning_effort"):
+                raise ValueError("respuesta vacia (finish_reason=length)")
+            return '{"orden": [2, 1]}'
+
+    monkeypatch.setattr(generation, "get_generator", lambda: Gen())
+    assert ordenar.preguntar_ia([f(0, "a.jpg"), f(1, "b.jpg")]) == [1, 0]
+    assert llamadas == [{"reasoning_effort": "low"}, {"thinking": {"type": "disabled"}}]
 
 
 # ------------------------------------------------------ imagenes -> PDF
@@ -214,7 +236,7 @@ def docs(tmp_path: Path, monkeypatch):
 def client(db_conn, docs):
     db.close_pool()
     with TestClient(api.app) as c:
-        yield c
+        yield ClienteQueEspera(c)
     db.close_pool()
 
 

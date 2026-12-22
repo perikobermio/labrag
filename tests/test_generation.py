@@ -684,3 +684,86 @@ def test_el_prompt_rechaza_listados_exhaustivos():
     assert "No puedo hacer listados completos de un documento" in SYSTEM_PROMPT
     assert "Ezin dut dokumentu baten zerrenda osorik egin" in SYSTEM_PROMPT
     assert "pregunta concreta cuya respuesta es una lista" in SYSTEM_PROMPT
+
+
+def test_un_seguimiento_con_tema_propio_no_lo_pierde(cliente_llm, db_conn, tmp_path):
+    """Caso real: tras hablar del convenio, "y alguna propuesta de año
+    sabático?" (seguimiento por empezar con "y") se buscaba junto a la pregunta
+    anterior, sus palabras copaban los puestos y el documento recien subido
+    sobre el año sabatico no salia: "No lo encuentro"."""
+    from labrag.ingest import pipeline
+    from make_pdf import make_pdf
+
+    pipeline.ingest_file(
+        db_conn,
+        make_pdf(tmp_path / "propuesta.pdf",
+                 ["Propuesta de año sabático para la plantilla.\n"
+                  "Se propone un año sabático retribuido parcialmente."]),
+        "propuestas",
+        force=False,
+    )
+    client, instalar = cliente_llm
+    gen = instalar("Hay una propuesta [1].")
+
+    r = client.post(
+        "/ask",
+        params={"q": "y alguna propuesta de año sabático", "stream": False,
+                "k": 1, "retriever": "lexical"},
+        json={"history": [{"q": "cambio de turno con cuanta antelacion", "a": "48 horas [1]."}]},
+    ).json()
+    assert r["search_query"], "sigue tratandose como seguimiento"
+    assert r["chunks"][0]["title"] == "propuesta", "el tema nuevo tiene su sitio"
+
+
+def test_se_puede_preguntar_solo_a_unos_documentos(cliente_llm, db_conn, tmp_path):
+    """Boton "galdetu dokumentu hauei": nombrar el fichero en la pregunta no
+    acotaba nada; eligiendolo, solo se busca en el."""
+    from labrag.ingest import pipeline
+    from make_pdf import make_pdf
+
+    pipeline.ingest_file(
+        db_conn,
+        make_pdf(tmp_path / "acta.pdf", ["Acta de octubre. Cambio de turno: se propone avisar con 72 horas."]),
+        "aktak",
+        force=False,
+    )
+    acta = db_conn.execute("SELECT id FROM documents WHERE title = 'acta'").fetchone()["id"]
+    convenio = db_conn.execute("SELECT id FROM documents WHERE title = 'convenio'").fetchone()["id"]
+    client, instalar = cliente_llm
+    gen = instalar("72 horas [1].")
+
+    libre = preguntar(client, "cambio de turno")
+    assert {c["document_id"] for c in libre["chunks"]} == {acta, convenio}
+
+    r = client.post("/ask", params={"q": "cambio de turno", "stream": False,
+                                    "documents": [acta]}).json()
+    assert {c["document_id"] for c in r["chunks"]} == {acta}
+    assert r["scoped_to_documents"] == [acta]
+    assert gen.visto["hits"] == 1
+
+    varios = client.post("/ask", params={"q": "cambio de turno", "stream": False,
+                                         "documents": [acta, convenio]}).json()
+    assert {c["document_id"] for c in varios["chunks"]} == {acta, convenio}
+
+    busqueda = client.get("/search", params={"q": "cambio de turno", "documents": [convenio]}).json()
+    assert {c["document_id"] for c in busqueda["chunks"]} == {convenio}
+
+
+def test_la_eleccion_manda_sobre_la_acotacion_automatica(cliente_llm, db_conn, tmp_path):
+    """"resumemelo" acota a los documentos de la respuesta anterior; si la
+    persona ha elegido otros, se respetan los suyos."""
+    from labrag.ingest import pipeline
+    from make_pdf import make_pdf
+
+    pipeline.ingest_file(db_conn, make_pdf(tmp_path / "acta.pdf", ["Acta. Cambio de turno con 72 horas."]),
+                         "aktak", force=False)
+    acta = db_conn.execute("SELECT id FROM documents WHERE title = 'acta'").fetchone()["id"]
+    convenio = db_conn.execute("SELECT id FROM documents WHERE title = 'convenio'").fetchone()["id"]
+    client, instalar = cliente_llm
+    instalar("Resumen [1].")
+    r = client.post(
+        "/ask",
+        params={"q": "resumemelo", "stream": False, "documents": [acta]},
+        json={"history": [{"q": "cambio de turno", "a": "48 horas [1].", "docs": [convenio]}]},
+    ).json()
+    assert r["scoped_to_documents"] == [acta]

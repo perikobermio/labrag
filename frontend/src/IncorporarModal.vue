@@ -27,6 +27,12 @@ const nombre = ref('')
 const nombreTocado = ref(false)
 const arrastrando = ref(false)
 const fase = ref(null) // null | 'subiendo' | 'procesando'
+const faseServidor = ref('') // en qué paso va el trabajo: batzen | indexatzen | …
+const TEXTO_FASE = {
+  batzen: 'Fitxategiak batzen…',
+  indexatzen: 'Irakurtzen (OCR) eta indexatzen. OCRarekin minutu batzuk behar izan ditzake.',
+  bektorizatzen: 'Ia amaituta…',
+}
 const progreso = ref(0)
 const error = ref(null)
 let peticion = null
@@ -102,6 +108,39 @@ function anadir(lista) {
 
 const soloFotos = computed(() => partes.value.length > 0 && partes.value.every(esImagen))
 
+const espera = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Lo que tarda (OCR, unir, indexar) el servidor lo hace en segundo plano:
+ * responde 202 con un trabajo y aquí se pregunta por él cada segundo. Así
+ * ninguna petición dura más que la subida; con todo dentro de una sola, un
+ * proxy cortó la conexión al minuto aunque el documento se indexó bien.
+ *
+ * Un fallo de red suelto al consultar no es el fin: se reintenta.
+ */
+async function esperarTrabajo(id, { signal, alCambiarFase } = {}) {
+  let fallos = 0
+  while (true) {
+    if (signal?.aborted) throw new DOMException('cancelado', 'AbortError')
+    let estado
+    try {
+      const res = await fetch(`jobs/${id}`, { signal })
+      estado = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(estado.detail || `Zerbitzariak ${res.status} itzuli du.`)
+      fallos = 0
+    } catch (e) {
+      if (e.name === 'AbortError') throw e
+      if (++fallos >= 15) throw new Error('Ezin izan da zerbitzariarekin konektatu lanaren egoera jakiteko.')
+      await espera(2000)
+      continue
+    }
+    if (estado.status === 'done') return { status: estado.http_status, datos: estado.result }
+    if (estado.status === 'error') return { status: estado.http_status, datos: { detail: estado.detail } }
+    alCambiarFase?.(estado.phase)
+    await espera(1000)
+  }
+}
+
 /** Pide al servidor el orden de las fotos y reordena la lista con él. */
 async function proponerOrden() {
   peticionOrden?.abort()
@@ -114,8 +153,13 @@ async function proponerOrden() {
   enviadas.forEach((f) => cuerpo.append('files', f))
   try {
     const res = await fetch('incorporate/order', { method: 'POST', body: cuerpo, signal: control.signal })
-    const datos = await res.json().catch(() => ({}))
+    let datos = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(datos.detail || `Zerbitzariak ${res.status} itzuli du.`)
+    if (res.status === 202) {
+      const final = await esperarTrabajo(datos.job, { signal: control.signal })
+      datos = final.datos
+      if (final.status >= 400) throw new Error(datos.detail || `Zerbitzariak ${final.status} itzuli du.`)
+    }
     // Mientras se analizaba la lista pudo cambiar: solo se aplica si sigue igual.
     if (enviadas.map(clave).join('|') !== partes.value.map(clave).join('|')) return
     const nuevo = {}
@@ -254,8 +298,11 @@ function incorporar() {
   xhr.upload.onprogress = (e) => {
     if (e.lengthComputable) progreso.value = e.loaded / e.total
   }
-  xhr.upload.onload = () => (fase.value = 'procesando')
-  xhr.onload = () => {
+  xhr.upload.onload = () => {
+    fase.value = 'procesando'
+    faseServidor.value = ''
+  }
+  xhr.onload = async () => {
     peticion = null
     let datos = {}
     try {
@@ -263,9 +310,22 @@ function incorporar() {
     } catch {
       /* respuesta no JSON: se informa con el código */
     }
+    let status = xhr.status
+    if (status === 202 && datos.job) {
+      fase.value = 'procesando'
+      try {
+        ;({ status, datos } = await esperarTrabajo(datos.job, {
+          alCambiarFase: (f) => (faseServidor.value = f),
+        }))
+      } catch (e) {
+        fase.value = null
+        error.value = `${e.message} Dokumentua gehitu den ikusteko, begiratu zuhaitza minutu batzuk barru.`
+        return
+      }
+    }
     fase.value = null
-    if (xhr.status >= 400) {
-      error.value = datos.detail || `Zerbitzariak ${xhr.status} itzuli du.`
+    if (status >= 400) {
+      error.value = datos.detail || `Zerbitzariak ${status} itzuli du.`
       return
     }
     emit('incorporado', datos)
@@ -442,7 +502,7 @@ function incorporar() {
         </span>
         <span v-else-if="fase === 'procesando'" class="estado">
           <span class="giro" aria-hidden="true"></span>
-          Irakurtzen, batzen eta indexatzen. OCRarekin minutu batzuk behar izan ditzake.
+          {{ TEXTO_FASE[faseServidor] || 'Irakurtzen, batzen eta indexatzen. OCRarekin minutu batzuk behar izan ditzake.' }}
         </span>
         <span v-else-if="problema && partes.length" class="estado aviso">{{ problema }}</span>
         <span class="botones">

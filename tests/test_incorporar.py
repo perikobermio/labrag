@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
+from esperar_trabajo import ClienteQueEspera
 from labrag import api, config, db
 from labrag.ingest import incorporar
 from labrag.ingest.upload import RejectedUpload
@@ -27,7 +28,7 @@ def docs(tmp_path: Path, monkeypatch):
 def client(db_conn, docs):
     db.close_pool()
     with TestClient(api.app) as c:
-        yield c
+        yield ClienteQueEspera(c)
     db.close_pool()
 
 
@@ -242,3 +243,56 @@ def test_editar_fecha_valida(client):
     assert client.patch("/documents/999999", json={"document_date": "2025-01-01"}).status_code == 404
     assert client.patch("/documents/1", json={"document_date": "no-es-fecha"}).status_code == 422
     assert client.patch("/documents/1", json={}).status_code == 422, "hay que decir la fecha"
+
+
+# ------------------------------------------------------ segundo plano
+
+
+def test_incorporar_responde_al_momento_y_se_consulta_el_trabajo(client, docs, tmp_path):
+    """Visto en produccion: con el OCR dentro de la peticion, un proxy corto la
+    conexion al minuto. Ahora la peticion solo sube: responde 202 con un id."""
+    crudo = client._client  # sin esperar
+    r = crudo.post(
+        "/incorporate",
+        files=[pdf(tmp_path, "a.pdf", "Bilbao, 17 de junio de 2025\nArticulo 1. Texto del acta.")],
+        data={"folder": "Aktak", "name": "En segundo plano"},
+    )
+    assert r.status_code == 202
+    cuerpo = r.json()
+    assert cuerpo["status"] == "running" and cuerpo["poll"] == f"jobs/{cuerpo['job']}"
+
+    from esperar_trabajo import esperar
+
+    final = esperar(crudo, r)
+    assert final.status_code == 201
+    assert final.json()["path"] == "Aktak/En segundo plano.pdf"
+    estado = crudo.get(f"/jobs/{cuerpo['job']}").json()
+    assert estado["status"] == "done" and estado["kind"] == "incorporar"
+    assert estado["result"]["document"]["page_count"] == 1
+
+
+def test_lo_que_se_puede_validar_falla_sin_lanzar_trabajo(client, docs, tmp_path):
+    crudo = client._client
+    (docs / "Aktak" / "Ya.pdf").write_bytes(b"%PDF")
+    for datos, texto in [
+        ({"folder": "NoExiste", "name": "X"}, "karpetarik"),
+        ({"folder": "Aktak", "name": "Ya"}, "badago"),
+        ({"folder": "", "name": "   "}, "hutsik"),
+    ]:
+        r = crudo.post("/incorporate", files=[pdf(tmp_path, "a.pdf", "Texto")], data=datos)
+        assert r.status_code == 422, (datos, r.text)
+        assert texto in r.json()["detail"]
+
+
+def test_un_fallo_dentro_del_trabajo_llega_con_su_codigo(client, docs, tmp_path):
+    roto = ("files", ("roto.pdf", b"%PDF-1.4 esto no es un pdf", "application/pdf"))
+    r = client.post("/incorporate", files=[roto, pdf(tmp_path, "b.pdf", "Texto")],
+                    data={"folder": "", "name": "Roto"})
+    assert r.status_code == 422
+    assert "ezin izan dira fitxategiak batu" in r.json()["detail"]
+    assert not (docs / "Roto.pdf").exists()
+
+
+def test_trabajo_desconocido(client):
+    r = client.get("/jobs/noexiste")
+    assert r.status_code == 404

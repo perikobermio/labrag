@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import DocumentosPanel from './DocumentosPanel.vue'
+import DocumentosSelector from './DocumentosSelector.vue'
 
 // La conversacion vive en el navegador y se persiste en localStorage: un F5 no
 // debe perderla ni volver a preguntar al proveedor.
@@ -58,6 +59,9 @@ function restaurar() {
   }
 }
 
+// Documentos a los que se limita la pregunta (botón de la caja de pregunta).
+const documentosElegidos = ref([])
+
 const url = new URLSearchParams(location.search)
 // Selector oculto para comparar recuperadores a mano: ?retriever=lexical
 const retriever = url.get('retriever') || null
@@ -103,7 +107,8 @@ async function preguntar() {
   // El historial se calcula ANTES de apilar el turno nuevo: si no, la pregunta
   // actual entraría en su propio contexto.
   const contexto = historial()
-  turnos.value.push({ rol: 'usuario', texto: q })
+  const acotada = documentosElegidos.value.map(({ id, title }) => ({ id, title }))
+  turnos.value.push({ rol: 'usuario', texto: q, documentos: acotada })
   cargando.value = true
   // La URL refleja la ultima consulta, para poder compartirla.
   history.replaceState(null, '', `?${new URLSearchParams({ q })}`)
@@ -114,6 +119,7 @@ async function preguntar() {
   const params = new URLSearchParams({ q })
   if (retriever) params.set('retriever', retriever)
   if (docType) params.set('doc_type', docType)
+  for (const d of acotada) params.append('documents', d.id)
 
   try {
     if (conLlm.value) await preguntarConLlm(params, contexto)
@@ -435,7 +441,13 @@ function limpiar() {
       </div>
 
       <template v-for="(turno, i) in turnos" :key="i">
-        <h2 v-if="turno.rol === 'usuario'" class="pregunta">{{ turno.texto }}</h2>
+        <template v-if="turno.rol === 'usuario'">
+          <h2 class="pregunta">{{ turno.texto }}</h2>
+          <p v-if="turno.documentos?.length" class="acotada">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z" /><path d="M14 3v5h5" /></svg>
+            {{ turno.documentos.map((d) => d.title).join(' · ') }}
+          </p>
+        </template>
 
         <p v-else-if="turno.rol === 'error'" class="error">{{ turno.texto }}</p>
 
@@ -580,15 +592,30 @@ function limpiar() {
     </main>
 
     <form class="entrada" @submit.prevent="preguntar">
+      <ul v-if="documentosElegidos.length" class="elegidos" aria-label="Galdetzen zaien dokumentuak">
+        <li v-for="d in documentosElegidos" :key="d.id" :title="d.path">
+          <span>{{ d.title }}</span>
+          <button
+            type="button"
+            :aria-label="`${d.title} kendu`"
+            @click="documentosElegidos = documentosElegidos.filter((x) => x.id !== d.id)"
+          >✕</button>
+        </li>
+      </ul>
       <label class="oculto" for="pregunta">Zure galdera</label>
-      <input
-        id="pregunta"
-        ref="entrada"
-        v-model="pregunta"
-        type="text"
-        placeholder="Zenbat aurrerapenez jakinarazi behar didate txanda-aldaketa bat?"
-        autocomplete="off"
-      />
+      <div class="campo-pregunta">
+        <DocumentosSelector v-model="documentosElegidos" />
+        <input
+          id="pregunta"
+          ref="entrada"
+          v-model="pregunta"
+          type="text"
+          :placeholder="documentosElegidos.length
+            ? 'Galdetu hautatutako dokumentuei…'
+            : 'Zenbat aurrerapenez jakinarazi behar didate txanda-aldaketa bat?'"
+          autocomplete="off"
+        />
+      </div>
       <button type="submit" :disabled="!puedeEnviar">
         {{ conLlm ? 'Galdetu' : 'Bilatu' }}
       </button>
@@ -938,14 +965,21 @@ nav {
 /* Entrada */
 .entrada {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 14px 0 22px;
   border-top: 1px solid var(--linea);
 }
+.campo-pregunta {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
 .entrada input {
   flex: 1;
   min-width: 0;
-  padding: 12px 14px;
+  padding: 12px 14px 12px 40px;
   border: 1px solid var(--linea);
   border-radius: 8px;
   background: var(--hoja);
@@ -977,6 +1011,66 @@ nav {
   cursor: default;
 }
 
+.elegidos {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.elegidos li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--acento);
+  border-radius: 999px;
+  background: var(--acento-flojo);
+  color: var(--acento);
+  font-size: 0.75rem;
+}
+.elegidos li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entrada .elegidos button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  font-size: 0.625rem;
+  font-weight: 400;
+}
+.entrada .elegidos button:hover {
+  background: var(--acento);
+  color: var(--sobre-acento);
+  filter: none;
+}
+.acotada {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -6px 0 10px;
+  color: var(--gris);
+  font-size: 0.75rem;
+}
+.acotada svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
 .oculto {
   position: absolute;
   width: 1px;

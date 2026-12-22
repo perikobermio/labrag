@@ -64,3 +64,30 @@ class Retriever(Protocol):
         # estaba hablando, no en todo el corpus.
         documents: list[int] | None = None,
     ) -> list[Hit]: ...
+
+
+def reservar_documentos_ausentes(
+    top: list[Hit], raros: list[Hit], k: int, maximo: int = 3
+) -> list[Hit]:
+    """Garantiza sitio a un documento que solo encuentran los terminos raros.
+
+    Caso real: un acta en euskera sobre el año sabatico (5 fragmentos) frente
+    a un convenio de 2.500. El convenio comparte las palabras corrientes de la
+    pregunta y ademas sale en la pasada vectorial, asi que llenaba los 8
+    puestos; el acta, la unica que hablaba del tema, no aparecia nunca.
+
+    Si los primeros resultados por terminos raros son de documentos que no
+    estan en el top, ocupan los ultimos puestos (hasta `maximo`). Si son de
+    documentos que ya estan, no se toca nada: por eso no afecta a las
+    preguntas que el corpus ya resolvia bien.
+    """
+    presentes = {h.document_id for h in top}
+    elegidos: list[Hit] = []
+    for hit in raros[:k]:
+        if len(elegidos) >= maximo:
+            break
+        if hit.document_id not in presentes and all(hit.chunk_id != h.chunk_id for h in top):
+            elegidos.append(hit)
+    if not elegidos:
+        return top
+    return top[: max(0, k - len(elegidos))] + elegidos

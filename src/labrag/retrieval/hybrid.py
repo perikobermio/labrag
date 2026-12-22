@@ -15,7 +15,7 @@ import psycopg
 
 from .. import config
 from ..embeddings import Embedder
-from .base import Hit
+from .base import Hit, reservar_documentos_ausentes
 from .lexical import LexicalRetriever
 from .vector import VectorRetriever
 
@@ -71,11 +71,19 @@ class HybridRetriever:
                 # sigue funcionando en modo lexico en lugar de caerse.
                 log.exception("la pasada vectorial fallo; se usa solo la lexica")
 
-        return self._fusionar(
+        # Terminos poco frecuentes de la pregunta, como lista aparte: un
+        # documento que comparte la unica palabra rara ("sabatico") no puede
+        # perder contra un convenio enorme que comparte las corrientes y
+        # ademas sale en la pasada vectorial. Caso real: un acta en euskera
+        # sobre el año sabatico no aparecia nunca. Ver LexicalRetriever._raros.
+        raros = self.lexical.ultimos_raros if lexicos else []
+        top = self._fusionar(
             [(lexicos, config.HYBRID_WEIGHT_LEXICAL),
-             (vectoriales, config.HYBRID_WEIGHT_VECTOR)],
+             (vectoriales, config.HYBRID_WEIGHT_VECTOR),
+             (raros, config.HYBRID_WEIGHT_RARE)],
             k,
         )
+        return reservar_documentos_ausentes(top, raros, k)
 
     @staticmethod
     def _fusionar(listas: list[tuple[list[Hit], float]], k: int) -> list[Hit]:

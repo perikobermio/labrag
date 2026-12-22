@@ -146,16 +146,27 @@ class OpenCodeGenerator:
             ) from exc
 
     def completar(
-        self, mensajes: list[dict], sesion: str, max_tokens: int = 500
+        self,
+        mensajes: list[dict],
+        sesion: str,
+        max_tokens: int = 500,
+        extra: dict | None = None,
     ) -> str:
         """Una peticion suelta, sin streaming, para tareas internas (p. ej.
-        ordenar las fotos de un acta). No pasa por el prompt de consulta."""
+        ordenar las fotos de un acta). No pasa por el prompt de consulta.
+
+        `extra` va tal cual en el cuerpo: sirve para controlar el razonamiento
+        (`reasoning_effort`, `thinking`). Lanza ValueError si la respuesta
+        llega vacia, diciendo por que: el caso tipico es un modelo que gasta
+        todo `max_tokens` razonando y se corta antes de contestar.
+        """
         cuerpo = {
             "model": self.model,
             "stream": False,
             "temperature": 0,
             "max_tokens": max_tokens,
             "messages": mensajes,
+            **(extra or {}),
         }
         try:
             with httpx.Client(
@@ -176,8 +187,16 @@ class OpenCodeGenerator:
             raise httpx.HTTPStatusError(
                 self._explicar(res), request=res.request, response=res
             )
-        opciones = res.json().get("choices") or [{}]
-        return (opciones[0].get("message") or {}).get("content") or ""
+        datos = res.json()
+        opcion = (datos.get("choices") or [{}])[0]
+        texto = (opcion.get("message") or {}).get("content") or ""
+        if not texto.strip():
+            detalle = (datos.get("usage") or {}).get("completion_tokens_details") or {}
+            raise ValueError(
+                f"respuesta vacia (finish_reason={opcion.get('finish_reason')}, "
+                f"razonamiento={detalle.get('reasoning_tokens')} tokens de {max_tokens})"
+            )
+        return texto
 
     def _leer_sse(self, res: httpx.Response) -> Iterator[str]:
         for linea in res.iter_lines():
