@@ -13,9 +13,9 @@ const raizCopiada = ref(false)
 const filtro = ref('')
 // Filtro por estado al pulsar un contador del resumen; null = todos.
 const soloEstado = ref(null)
-// Carpetas plegadas. Por defecto todas abiertas: al abrir el panel se ve lo
-// mismo que en la lista plana de antes, y quien quiera pliega.
-const plegadas = ref(new Set())
+// Carpetas desplegadas. Por defecto ninguna: el árbol aparece siempre
+// plegado y cada cual abre lo que quiere ver.
+const abiertas = ref(new Set())
 const modalAbierto = ref(false)
 // Aviso tras incorporar: {tipo: 'ok' | 'repetido', texto, ruta}
 const incorporado = ref(null)
@@ -150,7 +150,7 @@ const filas = computed(() => {
       if (filtrando && !dentro.total) continue
       const ultimo = ++k === total
       // Filtrando se despliega todo: lo que se busca no puede quedar plegado.
-      const abierta = filtrando || !plegadas.value.has(ruta)
+      const abierta = filtrando || abiertas.value.has(ruta)
       salida.push({ tipo: 'carpeta', nombre, ruta, guias, ultimo, abierta, ...dentro })
       if (abierta) recorrer(hijo, ruta, [...guias, !ultimo])
     }
@@ -181,13 +181,13 @@ function contar(nodo) {
 }
 
 function alternarCarpeta(ruta) {
-  const nuevas = new Set(plegadas.value)
+  const nuevas = new Set(abiertas.value)
   nuevas.has(ruta) ? nuevas.delete(ruta) : nuevas.add(ruta)
-  plegadas.value = nuevas  // se reemplaza el Set: Vue no ve mutaciones dentro
+  abiertas.value = nuevas  // se reemplaza el Set: Vue no ve mutaciones dentro
 }
 function plegarTodo(plegar) {
-  plegadas.value = new Set(
-    plegar ? nodos.value.filter((n) => n.kind === 'dir').map((n) => n.path) : [],
+  abiertas.value = new Set(
+    !plegar ? nodos.value.filter((n) => n.kind === 'dir').map((n) => n.path) : [],
   )
 }
 function alternarEstado(estado) {
@@ -275,6 +275,7 @@ async function guardarFecha(doc) {
 const ORIGEN_FECHA = {
   texto: 'dokumentuan idatzita',
   nombre: 'fitxategiaren izenetik aterata',
+  foto: 'argazkia atera zen eguna',
   metadatos: 'fitxategiaren metadatuetatik aterata (gutxi gorabeherakoa)',
   fichero: 'fitxategiaren aldaketa-data (gutxi gorabeherakoa)',
   manual: 'eskuz zuzenduta',

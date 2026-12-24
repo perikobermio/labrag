@@ -99,6 +99,10 @@ def fecha_toma(ruta: Path) -> dt.datetime | None:
         return None
 
 
+# Clave de los metadatos del PDF donde queda la fecha de las fotos unidas.
+MARCA_FECHA_FOTO = "/LabragFotoFecha"
+
+
 def a_pdf(ruta: Path, salida: Path, giro: int = 0) -> Path:
     """Una imagen -> un PDF de una pagina, sin capa de texto (eso es el OCR).
 
@@ -130,7 +134,14 @@ def unir_en_pdf(rutas: list[Path], salida: Path, giros: list[int] | None = None)
             escritor.append(PdfReader(str(pagina)))
         fechas = [f for f in (fecha_toma(r) for r in rutas) if f]
         if fechas:
-            escritor.add_metadata({"/CreationDate": min(fechas).strftime("D:%Y%m%d%H%M%S")})
+            primera = min(fechas)
+            escritor.add_metadata({
+                "/CreationDate": primera.strftime("D:%Y%m%d%H%M%S"),
+                # Marca propia: la fecha de creacion de un PDF no se usa como
+                # fecha del documento (ver ingest/fechas.py), pero esta si,
+                # porque es el dia en que se fotografio el acta.
+                MARCA_FECHA_FOTO: primera.date().isoformat(),
+            })
         with salida.open("wb") as fh:
             escritor.write(fh)
         return salida

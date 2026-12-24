@@ -44,7 +44,13 @@ def version_corpus(conn: psycopg.Connection) -> str:
         "count(*) FILTER (WHERE embedding IS NOT NULL) AS vectores, "
         "coalesce(min(embed_model), '') AS modelo FROM chunks"
     ).fetchone()
-    return f"{fila['n']}:{fila['ultimo']}:{fila['vectores']}:{fila['modelo']}"
+    # Las fechas de los documentos deciden que se da por vigente: corregir
+    # una desde el arbol tambien debe regenerar las respuestas.
+    fechas = conn.execute(
+        "SELECT coalesce(md5(string_agg(id || ':' || coalesce(document_date::text, ''), "
+        "',' ORDER BY id)), '') AS h FROM documents"
+    ).fetchone()["h"][:12]
+    return f"{fila['n']}:{fila['ultimo']}:{fila['vectores']}:{fila['modelo']}:{fechas}"
 
 
 def _normalizar(pregunta: str) -> str:

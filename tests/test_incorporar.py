@@ -108,7 +108,7 @@ def test_sin_fecha_en_el_texto_usa_la_del_nombre(client, docs, tmp_path, db_conn
     assert fila["origen"] == "nombre"
 
 
-def test_sin_texto_ni_nombre_queda_una_aproximada(client, docs, tmp_path, db_conn):
+def test_sin_texto_ni_nombre_queda_sin_fecha(client, docs, tmp_path, db_conn):
     r = client.post(
         "/incorporate",
         files=[pdf(tmp_path, "a.pdf", "Articulo 5. Un documento cualquiera con texto.")],
@@ -118,8 +118,9 @@ def test_sin_texto_ni_nombre_queda_una_aproximada(client, docs, tmp_path, db_con
     fila = db_conn.execute(
         "SELECT document_date, meta->>'date_source' AS origen FROM documents"
     ).fetchone()
-    assert fila["document_date"] is not None
-    assert fila["origen"] in ("metadatos", "fichero")
+    # La fecha de creacion del PDF / de la subida NO es la del documento.
+    assert fila["document_date"] is None
+    assert fila["origen"] is None
 
 
 @pytest.mark.parametrize(

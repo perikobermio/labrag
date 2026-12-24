@@ -26,6 +26,7 @@ _SELECT = """
            c.page_to,
            coalesce((d.meta->>'paginated')::bool, false) AS paginated,
            d.source_path,
+           d.document_date,
            c.content,
            left(c.content, 300)
              || CASE WHEN length(c.content) > 300 THEN ' …' ELSE '' END AS snippet,
@@ -86,7 +87,7 @@ class VectorRetriever:
                         "vector": vector,
                         "k": k,
                         "doc_type": doc_type,
-                        "documents": documents or None,
+                        "documents": documents,  # [] = ninguno (carpeta vacia), None = todos
                         "include_superseded": include_superseded,
                     },
                 )

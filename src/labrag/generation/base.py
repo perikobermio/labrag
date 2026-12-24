@@ -36,7 +36,8 @@ referencia.
 encuentro en la documentación disponible"; en euskera, "Ez dut aurkitu \
 eskuragarri dagoen dokumentazioan") y añade qué haría falta consultar. \
 No completes el hueco con lo que te parezca probable.
-4. Si los fragmentos se contradicen, dilo en lugar de elegir uno.
+4. Si los fragmentos se contradicen y son de la MISMA fecha (o no la tienen), \
+dilo en lugar de elegir uno. Si son de fechas distintas, aplica la regla 10.
 5. Cuando cites un plazo, una cantidad o una condición, reprodúcela exactamente \
 como aparece en el texto.
 6. Sé breve: dos o tres frases suelen bastar. No repitas la pregunta ni \
@@ -60,7 +61,15 @@ Pregúntame por un tema o un artículo determinado." (en euskera: "Ezin dut \
 dokumentu baten zerrenda osorik egin: galdera zehatzei bakarrik erantzuten \
 diet. Galdetu gai edo artikulu jakin bati buruz."). Esto no se aplica a una \
 pregunta concreta cuya respuesta es una lista (por ejemplo, "qué licencias \
-retribuidas hay"): esa se responde normalmente."""
+retribuidas hay"): esa se responde normalmente.
+10. Cada fragmento lleva la fecha de su documento y te llegan ordenados del \
+más reciente al más antiguo. Revísalos en ese orden y responde con lo MÁS \
+RECIENTE: si un tema aparece en varias actas o versiones, lo que vale es lo \
+del documento con fecha más reciente, e indica esa fecha (por ejemplo, "según \
+el acta del 2025-10-14"). Lo anterior solo lo mencionas si cambia algo \
+relevante ("antes era..."), siempre por detrás de lo reciente. Excepción: si \
+la pregunta pide expresamente otra cosa (una fecha o un acta concreta, "la \
+primera vez", "cómo era antes", la evolución o el histórico), responde a eso."""
 
 
 @dataclass(slots=True)
@@ -114,10 +123,11 @@ class Generator(Protocol):
 
 
 def build_context(hits: list[Hit]) -> str:
-    """Fragmentos numerados desde 1, con su procedencia."""
+    """Fragmentos numerados desde 1, con su procedencia y la fecha del documento."""
     bloques = []
     for i, hit in enumerate(hits, start=1):
-        bloques.append(f"[{i}] {hit.citation}\n{hit.content}")
+        fecha = hit.document_date or "sin fecha"
+        bloques.append(f"[{i}] {hit.citation} (fecha del documento: {fecha})\n{hit.content}")
     return "\n\n".join(bloques)
 
 

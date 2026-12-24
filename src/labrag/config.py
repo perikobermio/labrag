@@ -162,6 +162,11 @@ LLM_BASE_URL = (_env("LLM_BASE_URL", "") or OPENCODE_BASE_URL).rstrip("/")
 LLM_API_KEY = _env("OPENCODE_API_KEY", "")
 
 LLM_MAX_TOKENS = int(_env("LLM_MAX_TOKENS", "2000"))
+# El modelo razona antes de contestar y esos tokens cuentan contra
+# LLM_MAX_TOKENS: sin limitarlo, una pregunta que obliga a comparar fechas se
+# comia los 1000 tokens razonando y la respuesta llegaba vacia. "low" lo deja
+# en unos cientos. Vacio = no se envia (lo decide el proveedor).
+LLM_REASONING_EFFORT = _env("LLM_REASONING_EFFORT", "low")
 
 # Espera maxima por el PRIMER token (y por cada trozo despues). Sin tope, un
 # proveedor que no contesta deja la consulta colgada indefinidamente.

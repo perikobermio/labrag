@@ -42,7 +42,7 @@ from pydantic import BaseModel, Field
 from . import cache, config, db, embeddings, followup, generation, ocr, trabajos
 from .ingest import imagenes, incorporar, loaders, ordenar, scan, upload
 from .ingest.pipeline import ingest_file
-from .retrieval.base import Hit
+from .retrieval.base import Hit, mas_recientes_primero
 from .retrieval.hybrid import HybridRetriever
 from .retrieval.lexical import LexicalRetriever
 from .retrieval.vector import VectorRetriever
@@ -483,6 +483,12 @@ def search(
     documents: list[int] | None = Query(
         None, description="buscar solo en estos documentos (repetible: ?documents=3&documents=7)"
     ),
+    folders: list[str] | None = Query(
+        None,
+        description="ademas, todos los documentos de estas carpetas (relativas a "
+        "DOCS_PATH, con sus subcarpetas; repetible). Se resuelven en cada consulta: "
+        "lo que se suba despues a la carpeta tambien entra",
+    ),
     conn: psycopg.Connection = Depends(get_conn),
 ) -> dict:
     if retriever not in RETRIEVERS:
@@ -491,7 +497,7 @@ def search(
         )
     hits: list[Hit] = _recuperar(
         conn, q, k, doc_type, retriever, include_superseded=include_superseded,
-        documents=documents or None,
+        documents=_alcance(conn, documents, folders),
     )
     log.info("q=%r retriever=%s resultados=%s", q, retriever, len(hits))
     return {
@@ -512,6 +518,25 @@ def _intercalar(primeros: list[Hit], segundos: list[Hit], k: int) -> list[Hit]:
                 vistos.add(hit.chunk_id)
                 salida.append(hit)
     return salida
+
+
+def _alcance(
+    conn: psycopg.Connection, documents: list[int] | None, folders: list[str] | None
+) -> list[int] | None:
+    """Documentos en los que buscar: los elegidos mas los de las carpetas.
+
+    None = todos. Una lista VACIA (carpeta sin documentos) no es "todos": la
+    busqueda no devuelve nada, que es lo que se ha pedido.
+    """
+    if not documents and not folders:
+        return None
+    ids = set(documents or [])
+    prefijos = [c.strip("/") + "/" for c in folders or [] if c.strip("/")]
+    if prefijos:
+        for fila in conn.execute("SELECT id, source_path FROM documents").fetchall():
+            if _ruta_relativa(fila["source_path"]).startswith(tuple(prefijos)):
+                ids.add(fila["id"])
+    return sorted(ids)
 
 
 def _recuperar(
@@ -568,6 +593,12 @@ def ask(
         description="preguntar solo a estos documentos (repetible). Los elige la "
         "persona en la interfaz y mandan sobre la acotacion automatica",
     ),
+    folders: list[str] | None = Query(
+        None,
+        description="ademas, todos los documentos de estas carpetas (relativas a "
+        "DOCS_PATH, con sus subcarpetas; repetible). Se resuelven en cada consulta: "
+        "lo que se suba despues a la carpeta tambien entra",
+    ),
     conversacion: Conversacion | None = None,
     conn: psycopg.Connection = Depends(get_conn),
 ):
@@ -599,9 +630,10 @@ def ask(
     documentos = None
     if conversacion and conversacion.history and followup.solo_sobre_lo_anterior(q):
         documentos = conversacion.history[-1].docs or None
-    if documents:
-        # Elegidos a mano en la interfaz ("galdetu dokumentu honi"): mandan.
-        documentos = sorted(set(documents))
+    if documents or folders:
+        # Elegidos a mano en la interfaz ("galdetu dokumentu honi" o una
+        # carpeta entera): mandan sobre la acotacion automatica.
+        documentos = _alcance(conn, documents, folders)
 
     # Cache: la URL lleva la pregunta, asi que un F5 relanzaba la consulta y
     # gastaba cuota. La clave incluye el estado del corpus, de modo que al
@@ -610,7 +642,7 @@ def ask(
         conn, q, k=tope, retriever=retriever, doc_type=doc_type,
         modelo=generador.model,
         # Acotar a unos documentos cambia la respuesta: forma parte de la clave.
-        documentos=",".join(map(str, documentos or [])),
+        documentos="*" if documentos is None else ",".join(map(str, documentos)),
         # El historial entra en la clave: la misma pregunta con otro contexto
         # merece otra respuesta.
         historial="|".join(f"{t.pregunta}>{t.respuesta[:80]}" for t in historial),
@@ -629,6 +661,9 @@ def ask(
         # pregunta tal cual y se intercalan, empezando por ella.
         propios = _recuperar(conn, q, tope, doc_type, retriever, documents=documentos)
         hits = _intercalar(propios, hits, tope)
+    # La IA lee primero lo mas reciente (fecha interna del acta): ante dos
+    # versiones de lo mismo, la respuesta parte de la ultima.
+    hits = mas_recientes_primero(hits)
 
     if not hits:
         # Sin fragmentos no se llama al modelo: no hay nada sobre lo que

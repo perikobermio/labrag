@@ -30,6 +30,9 @@ class Hit:
     # como enlace: son la ruta de verdad del documento.
     local_path: str | None = None
     file_url: str | None = None
+    # Fecha interna del documento (la del acta), ISO 'AAAA-MM-DD' o None.
+    # Sirve para dar a la IA lo mas reciente primero.
+    document_date: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -91,3 +94,18 @@ def reservar_documentos_ausentes(
     if not elegidos:
         return top
     return top[: max(0, k - len(elegidos))] + elegidos
+
+
+def mas_recientes_primero(hits: list[Hit]) -> list[Hit]:
+    """Los mismos fragmentos, del documento mas reciente al mas antiguo.
+
+    Ordena por la fecha interna del documento (la del acta, no la de subida).
+    sorted es estable: entre fragmentos de la misma fecha se respeta el orden
+    de relevancia. Los que no tienen fecha van al final.
+    """
+    con_fecha = sorted(
+        (h for h in hits if h.document_date),
+        key=lambda h: h.document_date,
+        reverse=True,
+    )
+    return con_fecha + [h for h in hits if not h.document_date]

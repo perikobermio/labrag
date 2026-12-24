@@ -57,6 +57,7 @@ _SELECT = """
            c.page_to,
            coalesce((d.meta->>'paginated')::bool, false) AS paginated,
            d.source_path,
+           d.document_date,
            c.content,
 """
 
@@ -96,7 +97,7 @@ class LexicalRetriever:
             "q": query,
             "k": k,
             "doc_type": doc_type,
-            "documents": documents or None,
+            "documents": documents,  # [] = ninguno (carpeta vacia), None = todos
             "include_superseded": include_superseded,
             "start_sel": _START_SEL,
             "stop_sel": _STOP_SEL,
@@ -367,4 +368,7 @@ class LexicalRetriever:
             source_url=cls._source_url(row["source_path"]),
             local_path=config.ruta_visible(row["source_path"]),
             file_url=cls._file_url(row["source_path"]),
+            document_date=(
+                fecha.isoformat() if (fecha := row.get("document_date")) else None
+            ),
         )

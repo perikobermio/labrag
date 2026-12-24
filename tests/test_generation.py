@@ -123,6 +123,7 @@ class GeneradorFalso:
         self.visto = {
             "question": question,
             "hits": len(hits),
+            "primer_titulo": hits[0].title if hits else None,
             "history": list(history or []),
         }
         for palabra in self.texto.split(" "):
@@ -190,7 +191,8 @@ def test_ask_sin_stream_devuelve_respuesta_y_citas(cliente_llm):
         "provider": "falso", "model": "test-1", "input_tokens": 10, "output_tokens": 5
     }
     # y el generador recibio la pregunta y los fragmentos
-    assert gen.visto == {"question": "cambio de turno", "hits": 1, "history": []}
+    assert gen.visto == {"question": "cambio de turno", "hits": 1,
+                         "primer_titulo": "convenio", "history": []}
 
 
 def test_ask_denuncia_citas_inventadas(cliente_llm):
@@ -767,3 +769,93 @@ def test_la_eleccion_manda_sobre_la_acotacion_automatica(cliente_llm, db_conn, t
         json={"history": [{"q": "cambio de turno", "a": "48 horas [1].", "docs": [convenio]}]},
     ).json()
     assert r["scoped_to_documents"] == [acta]
+
+
+def test_los_fragmentos_van_del_documento_mas_reciente_al_mas_antiguo():
+    """Lo mas reciente primero; a igual fecha manda la relevancia; sin fecha, al final."""
+    from labrag.retrieval.base import mas_recientes_primero
+
+    def con_fecha(n, fecha):
+        h = hit(n, f"texto {n}")
+        h.document_date = fecha
+        return h
+
+    hits = [con_fecha(1, "2024-01-10"), con_fecha(2, None), con_fecha(3, "2025-06-01"),
+            con_fecha(4, "2024-01-10"), con_fecha(5, "2025-06-01")]
+    assert [h.chunk_id for h in mas_recientes_primero(hits)] == [103, 105, 101, 104, 102]
+
+
+def test_el_contexto_lleva_la_fecha_y_el_prompt_prima_lo_reciente():
+    h = hit(1, "Jornada de 35 horas.")
+    h.document_date = "2025-10-14"
+    assert "(fecha del documento: 2025-10-14)" in build_user_prompt("jornada", [h])
+    assert "(fecha del documento: sin fecha)" in build_user_prompt("jornada", [hit(2, "x")])
+    from labrag.generation.base import SYSTEM_PROMPT
+
+    assert "MÁS RECIENTE" in SYSTEM_PROMPT and "expresamente" in SYSTEM_PROMPT
+
+
+def test_ask_da_a_la_ia_primero_el_acta_mas_reciente(cliente_llm, db_conn, tmp_path):
+    from labrag.ingest import pipeline
+    from make_pdf import make_pdf
+
+    for nombre, fecha, texto in [
+        ("vieja", "2023-02-01", "Acta. Teletrabajo: se acuerdan dos dias por semana."),
+        ("nueva", "2025-11-20", "Acta. Teletrabajo: se acuerdan tres dias por semana."),
+    ]:
+        pipeline.ingest_file(db_conn, make_pdf(tmp_path / f"{nombre}.pdf", [texto]), "aktak", force=False)
+        db_conn.execute("UPDATE documents SET document_date = %s WHERE title = %s", (fecha, nombre))
+    db_conn.commit()
+    client, instalar = cliente_llm
+    gen = instalar("Tres dias [1].")
+
+    r = client.post("/ask", params={"q": "teletrabajo dias por semana", "stream": False}).json()
+    fechas = [c["document_date"] for c in r["chunks"] if c["document_date"]]
+    assert fechas == sorted(fechas, reverse=True) and fechas[0] == "2025-11-20"
+    assert r["chunks"][0]["title"] == "nueva"
+    assert gen.visto["primer_titulo"] == "nueva"
+
+
+def test_corregir_una_fecha_regenera_la_respuesta_cacheada(cliente_llm, db_conn):
+    from labrag import cache
+
+    antes = cache.version_corpus(db_conn)
+    db_conn.execute("UPDATE documents SET document_date = '2020-01-01'")
+    assert cache.version_corpus(db_conn) != antes
+
+
+def test_se_puede_preguntar_a_una_carpeta_entera(cliente_llm, db_conn, tmp_path, monkeypatch):
+    """Elegir "Aktak" en el selector: entran todos sus documentos (y subcarpetas),
+    tambien los que se suban despues; una carpeta vacia no es "todo"."""
+    from labrag.ingest import pipeline
+    from make_pdf import make_pdf
+
+    monkeypatch.setattr(config, "DOCS_PATH", tmp_path.resolve())
+    for ruta, texto in [
+        ("Aktak/octubre.pdf", "Acta de octubre. Cambio de turno con 72 horas."),
+        ("Aktak/2025/junio.pdf", "Acta de junio. Cambio de turno con 24 horas."),
+        ("Dokumentazioa/guia.pdf", "Guia. Cambio de turno: ver convenio."),
+    ]:
+        destino = tmp_path / ruta
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        pipeline.ingest_file(db_conn, make_pdf(destino, [texto]), None, force=False)
+    titulos = lambda r: {c["title"] for c in r["chunks"]}  # noqa: E731
+    client, instalar = cliente_llm
+    instalar("Respuesta [1].")
+
+    r = client.post("/ask", params={"q": "cambio de turno", "stream": False,
+                                    "folders": ["Aktak"]}).json()
+    assert titulos(r) == {"octubre", "junio"}
+
+    mixto = client.post("/ask", params={"q": "cambio de turno", "stream": False,
+                                        "folders": ["Aktak/2025"], "documents": [
+                                            db_conn.execute("SELECT id FROM documents WHERE title='guia'")
+                                            .fetchone()["id"]]}).json()
+    assert titulos(mixto) == {"junio", "guia"}
+
+    vacia = client.post("/ask", params={"q": "cambio de turno", "stream": False,
+                                        "folders": ["NoExiste"]}).json()
+    assert vacia["chunks"] == [] and vacia["scoped_to_documents"] == []
+
+    busqueda = client.get("/search", params={"q": "cambio de turno", "folders": ["Dokumentazioa"]}).json()
+    assert titulos(busqueda) == {"guia"}

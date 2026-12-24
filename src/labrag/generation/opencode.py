@@ -109,6 +109,7 @@ class OpenCodeGenerator:
             # Fidelidad al texto, no creatividad.
             "temperature": 0.1,
             "max_tokens": config.LLM_MAX_TOKENS,
+            "reasoning_effort": config.LLM_REASONING_EFFORT or None,
             "messages": self._mensajes(question, hits, history),
         }
 

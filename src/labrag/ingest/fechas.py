@@ -7,9 +7,16 @@ Orden de preferencia, de lo mas fiable a lo menos:
    ekainaren 17an", "17/06/2025").
 2. **nombre**: una fecha en el nombre del fichero ("2025.06.17 NET akta.pdf",
    o la marca del escaner "doc00976320251106163703.pdf").
-3. **metadatos**: la fecha de creacion del PDF o DOCX. Poco fiable: es la del
-   FICHERO. El acta del 17/06/2025 traia 31/08/2026, el dia en que se genero.
-4. **fichero**: la fecha de modificacion en disco.
+3. **foto**: si el documento es una foto, el dia en que se hizo (EXIF). Un
+   acta se fotografia el dia de la reunion o poco despues.
+
+Si nada de eso da fecha, el documento queda SIN fecha (la persona puede
+ponerla desde el arbol). Ya no se usan la fecha de creacion del PDF/DOCX ni la
+de modificacion en disco: son la del FICHERO, casi siempre el dia en que se
+genero o se subio, no la del documento. El acta del 17/06/2025 traia
+31/08/2026, y un acta de octubre subida en diciembre pasaba por la mas reciente
+de todas. Como las respuestas priorizan lo mas reciente, una fecha de subida
+disfrazada de fecha del documento es peor que no tener fecha.
 
 Devuelve la fecha y de donde ha salido, para que la interfaz pueda decirlo.
 """
@@ -134,20 +141,31 @@ def de_metadatos(path: Path) -> dt.date | None:
     return None
 
 
-def del_fichero(path: Path) -> dt.date | None:
+def de_foto(path: Path) -> dt.date | None:
+    """Dia en que se hizo la foto: EXIF de la imagen, o la marca que deja
+    imagenes.unir_en_pdf en el PDF hecho con fotos al incorporarlas."""
+    from . import imagenes
+
+    if imagenes.es_imagen(path):
+        return de_metadatos(path)
+    if path.suffix.lower() != ".pdf":
+        return None
     try:
-        return dt.date.fromtimestamp(path.stat().st_mtime)
-    except OSError:
+        from pypdf import PdfReader
+
+        valor = (PdfReader(str(path)).metadata or {}).get(imagenes.MARCA_FECHA_FOTO)
+        return dt.date.fromisoformat(str(valor)) if valor else None
+    except Exception as exc:  # metadatos rotos: no es motivo para fallar
+        log.debug("%s: sin fecha de foto (%s)", path.name, exc)
         return None
 
 
 def fecha_documento(path: Path, pages: list[Page]) -> tuple[dt.date | None, str | None]:
-    """(fecha, origen). origen: texto | nombre | metadatos | fichero | None."""
+    """(fecha, origen). origen: texto | nombre | foto | None."""
     for origen, obtener in (
         ("texto", lambda: del_texto(pages)),
         ("nombre", lambda: del_nombre(path.name)),
-        ("metadatos", lambda: de_metadatos(path)),
-        ("fichero", lambda: del_fichero(path)),
+        ("foto", lambda: de_foto(path)),
     ):
         if fecha := obtener():
             return fecha, origen

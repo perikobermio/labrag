@@ -73,5 +73,6 @@ def test_orden_de_preferencia(tmp_path: Path):
     g = tmp_path / "acta.txt"
     g.write_text("x")
     os.utime(g, (0, 1683244800))  # 2023-05-05
-    fecha, origen = fechas.fecha_documento(g, [Page(1, "sin fecha")])
-    assert origen == "fichero" and fecha == dt.date.fromtimestamp(1683244800)
+    # Ni la fecha de modificacion ni la de creacion del fichero cuentan: son
+    # la de subida, no la del documento. Mejor sin fecha que con una falsa.
+    assert fechas.fecha_documento(g, [Page(1, "sin fecha")]) == (None, None)

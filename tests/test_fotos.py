@@ -12,7 +12,7 @@ from pypdf import PdfReader
 
 from esperar_trabajo import ClienteQueEspera
 from labrag import api, config, db, ocr
-from labrag.ingest import imagenes, incorporar, loaders, ordenar
+from labrag.ingest import fechas, imagenes, incorporar, loaders, ordenar
 
 OCR_USABLE = ocr.comprobar()["usable"]
 necesita_ocr = pytest.mark.skipif(not OCR_USABLE, reason="sin tesseract con spa+eus")
@@ -212,6 +212,10 @@ def test_fecha_de_la_foto_y_union_en_pdf(tmp_path):
     assert len(lector.pages) == 2
     # La fecha del PDF es la de la primera foto, no la de hoy.
     assert lector.metadata.creation_date.date() == dt.date(2025, 6, 17)
+    # Y queda como fecha del documento, aunque el PDF no tenga texto ni el
+    # nombre fecha: es el dia en que se fotografio el acta.
+    assert fechas.fecha_documento(salida, []) == (dt.date(2025, 6, 17), "foto")
+    assert fechas.fecha_documento(a, []) == (dt.date(2025, 6, 17), "foto")
 
 
 def test_las_imagenes_son_de_la_familia_pdf():

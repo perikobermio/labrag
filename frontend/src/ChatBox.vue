@@ -107,7 +107,7 @@ async function preguntar() {
   // El historial se calcula ANTES de apilar el turno nuevo: si no, la pregunta
   // actual entraría en su propio contexto.
   const contexto = historial()
-  const acotada = documentosElegidos.value.map(({ id, title }) => ({ id, title }))
+  const acotada = documentosElegidos.value.map(({ id, folder, title }) => ({ id, folder, title }))
   turnos.value.push({ rol: 'usuario', texto: q, documentos: acotada })
   cargando.value = true
   // La URL refleja la ultima consulta, para poder compartirla.
@@ -119,7 +119,8 @@ async function preguntar() {
   const params = new URLSearchParams({ q })
   if (retriever) params.set('retriever', retriever)
   if (docType) params.set('doc_type', docType)
-  for (const d of acotada) params.append('documents', d.id)
+  // Las carpetas van como carpetas: el servidor las resuelve al preguntar.
+  for (const d of acotada) d.folder ? params.append('folders', d.folder) : params.append('documents', d.id)
 
   try {
     if (conLlm.value) await preguntarConLlm(params, contexto)
@@ -593,12 +594,20 @@ function limpiar() {
 
     <form class="entrada" @submit.prevent="preguntar">
       <ul v-if="documentosElegidos.length" class="elegidos" aria-label="Galdetzen zaien dokumentuak">
-        <li v-for="d in documentosElegidos" :key="d.id" :title="d.path">
+        <li
+          v-for="d in documentosElegidos"
+          :key="d.folder ? `karpeta:${d.folder}` : d.id"
+          :class="{ carpeta: d.folder }"
+          :title="d.folder ? `${d.folder} karpeta osoa` : d.path"
+        >
+          <svg v-if="d.folder" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l2 2h8.8A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" />
+          </svg>
           <span>{{ d.title }}</span>
           <button
             type="button"
             :aria-label="`${d.title} kendu`"
-            @click="documentosElegidos = documentosElegidos.filter((x) => x.id !== d.id)"
+            @click="documentosElegidos = documentosElegidos.filter((x) => x !== d)"
           >✕</button>
         </li>
       </ul>
@@ -1031,6 +1040,14 @@ nav {
   background: var(--acento-flojo);
   color: var(--acento);
   font-size: 0.75rem;
+}
+.elegidos li svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
 }
 .elegidos li span {
   overflow: hidden;
